@@ -8,6 +8,8 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
@@ -26,10 +28,12 @@ import org.valkyrienskies.clockwork.content.curiosities.aeronaut.AeronautForceSo
 import org.valkyrienskies.clockwork.content.curiosities.aeronaut.AeronautForceAccumulator
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrHit
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrPassage
+import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrServer
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrTarget
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.IThinkable
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.ThinkableConnections
 import org.valkyrienskies.clockwork.content.physicalities.steering.DrivingControlLinks
+import org.valkyrienskies.core.api.ships.ClientShip
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.clockwork.util.sound.GasThrusterSound
 import org.valkyrienskies.clockwork.util.kelvin.KNodeBlockEntity
@@ -81,7 +85,7 @@ class GasThrusterBlockEntity(type: BlockEntityType<*>?, pos: BlockPos, state: Bl
                 if (stopped) Vec3.ZERO else last.direction.scale(delta.length()), stopped, path.any { it.gate != null })
         }
 
-        internal fun castExhaust(world: ClientLevel, start: Vec3, delta: Vec3): List<ExhaustSegment> {
+        internal fun castExhaust(world: Level, start: Vec3, delta: Vec3): List<ExhaustSegment> {
             val segments = ArrayList<ExhaustSegment>(2)
             var remaining = delta.length()
             var origin = start
@@ -117,7 +121,9 @@ class GasThrusterBlockEntity(type: BlockEntityType<*>?, pos: BlockPos, state: Bl
                     return segments
                 }
                 val face = hit.direction.normal.toJOMLD()
-                world.getLoadedShipManagingPos(hit.blockPos)?.renderTransform?.shipToWorld?.transformDirection(face)
+                val ship = world.getLoadedShipManagingPos(hit.blockPos)
+                val transform = (ship as? ClientShip)?.renderTransform ?: ship?.transform
+                transform?.shipToWorld?.transformDirection(face)
                 val normal = face.normalize().toMinecraft()
                 val length = hit.location.subtract(origin).dot(direction).coerceIn(0.0, remaining)
                 segments.add(ExhaustSegment(origin, direction, length, startNormal, normal, startRadius = startRadius))
@@ -220,6 +226,10 @@ class GasThrusterBlockEntity(type: BlockEntityType<*>?, pos: BlockPos, state: Bl
         chamberHeat = tag.getDouble("PlumeTemperature")
         expansion = tag.getFloat("PlumeExpansion")
         gimbalPitch = if (clientPacket) tag.getDouble("GimbalPitch") else 0.0
+        updatePlumeHeat()
+    }
+
+    private fun updatePlumeHeat() {
         nonAirFlow = gasMassFlow.entries.sumOf { (gas, mass) -> if (gas.resourceLocation == AIR_ID) 0.0 else mass }
         val total = nonAirFlow.takeIf { it >= MIN_VISIBLE_GAS_KG_PER_TICK } ?: 0.0
         steamFraction = if (total > 0) ((gasMassFlow[ClockworkGasses.STEAM] ?: 0.0) / total).toFloat() else 0f
@@ -227,7 +237,6 @@ class GasThrusterBlockEntity(type: BlockEntityType<*>?, pos: BlockPos, state: Bl
         vaporStrength = ((chamberHeat - 350.0) / 450.0).coerceIn(0.0, 1.0).toFloat() * steamFraction
         plumeHeat = (normalizedTemperature *
             sqrt((4.0 * exhaustFraction).coerceIn(0.0, 1.0))).toFloat()
-
     }
 
     override fun addBehaviours(behaviours: MutableList<BlockEntityBehaviour>) {}
@@ -251,6 +260,9 @@ class GasThrusterBlockEntity(type: BlockEntityType<*>?, pos: BlockPos, state: Bl
     }
 
     internal fun exhaustDirection() = thrustDirection().negate()
+
+    private fun nozzleMouth(direction: Vector3d) = blockPos.toJOMLD().add(0.5, 0.5, 0.5)
+        .fma(NOZZLE_PIVOT, facing.opposite.normal.toJOMLD()).fma(NOZZLE_LENGTH, direction)
 
     internal var plumeSegments: List<ExhaustSegment> = emptyList()
         private set
@@ -281,8 +293,7 @@ class GasThrusterBlockEntity(type: BlockEntityType<*>?, pos: BlockPos, state: Bl
         val outward = facing.opposite
         val exhaustDirection = exhaustDirection()
         val speed = (abs(velocity) / 950.0).coerceAtMost(1.15)
-        val mouth = blockPos.toJOMLD().add(0.5, 0.5, 0.5).fma(NOZZLE_PIVOT, outward.normal.toJOMLD())
-            .fma(NOZZLE_LENGTH, exhaustDirection)
+        val mouth = nozzleMouth(exhaustDirection)
         val ductNodePos = getDuctNodePosition()
 
         val source = (level as? ClientLevel)?.getLoadedShipManagingPos(blockPos)?.renderTransform
@@ -412,6 +423,55 @@ class GasThrusterBlockEntity(type: BlockEntityType<*>?, pos: BlockPos, state: Bl
         expansion = summary.averageExpansion
         thrust = (summary.averageRawThrust * ClockworkConfig.SERVER.gasThruster.gasThrusterForceMul)
             .takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        updatePlumeHeat()
+        if (nozzleOpenToAir) burnEntities(currentLevel)
+    }
+
+    private fun burnEntities(world: ServerLevel) {
+        val length = when {
+            plumeHeat >= 0.01f -> plumeLength.toDouble()
+            stellarSteam >= 0.01f -> plumeLength * 0.72
+            else -> return
+        }
+        val direction = exhaustDirection()
+        val mouth = nozzleMouth(direction)
+        val tip = Vector3d(mouth).fma(length, direction)
+        val transform = world.getLoadedShipManagingPos(blockPos)?.transform
+        transform?.shipToWorld?.transformPosition(mouth)
+        transform?.shipToWorld?.transformPosition(tip)
+        val start = mouth.toMinecraft()
+        val delta = tip.toMinecraft().subtract(start)
+        val reach = delta.length()
+        if (!reach.isFinite() || reach <= EPS) return
+        val radius = reach / length * 0.125
+        val nearby = if (GatemakyrServer.playerGates(world).isEmpty())
+            world.getEntitiesOfClass(LivingEntity::class.java, AABB(start, start).inflate(reach + radius))
+        else null
+        if (nearby != null && nearby.isEmpty()) return
+        for (segment in castExhaust(world, start, delta)) {
+            if (segment.length <= EPS) continue
+            val end = segment.end
+            val bounds = AABB(segment.origin, end).inflate(radius)
+            val candidates = nearby ?: world.getEntitiesOfClass(LivingEntity::class.java, bounds)
+            for (entity in candidates) {
+                if (!entity.isAlive || entity.isSpectator || entity.fireImmune()) continue
+                val box = entity.boundingBox
+                if (!box.intersects(bounds)) continue
+                if (segment.endNormal != null && behindPlane(box, end, segment.endNormal)) continue
+                if (segment.startNormal != null && behindPlane(box, segment.origin, segment.startNormal)) continue
+                val contact = box.inflate(radius)
+                if (!contact.contains(segment.origin) && contact.clip(segment.origin, end).isEmpty) continue
+                entity.hurt(world.damageSources().inFire(), 2f)
+                entity.setSecondsOnFire(4)
+            }
+        }
+    }
+
+    private fun behindPlane(box: AABB, point: Vec3, normal: Vec3): Boolean {
+        val x = if (normal.x > 0) box.maxX else box.minX
+        val y = if (normal.y > 0) box.maxY else box.minY
+        val z = if (normal.z > 0) box.maxZ else box.minZ
+        return (x - point.x) * normal.x + (y - point.y) * normal.y + (z - point.z) * normal.z <= 0.0
     }
 
     @OptIn(PhysTickOnly::class)
