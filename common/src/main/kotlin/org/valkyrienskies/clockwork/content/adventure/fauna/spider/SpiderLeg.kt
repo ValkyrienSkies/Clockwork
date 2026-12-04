@@ -21,12 +21,21 @@ internal enum class SpiderLeg(val side: Int, private val row: Int, val tripod: I
     )
 
     companion object {
+        const val SEGMENTS = 4
         const val RIDE_HEIGHT = 2.20
         private const val FEMUR = 1.30
         private const val TIBIA = 2.40
         const val REACH = FEMUR + TIBIA
 
         fun center(pos: BlockPos) = Vector3d(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
+
+        fun segmentCenter(index: Int, hip: Vector3dc, knee: Vector3dc, toe: Vector3dc): Vector3dc = when (index) {
+            0 -> knee
+            1 -> hip.lerp(knee, 0.38, Vector3d())
+            2 -> knee.lerp(toe, 0.4, Vector3d())
+            3 -> knee.lerp(toe, 0.8, Vector3d())
+            else -> error("Unknown leg segment $index")
+        }
 
         fun knee(hip: Vector3dc, toe: Vector3dc, outward: Vector3dc, scale: Double): Vector3d {
             val axis = Vector3d(toe).sub(hip)

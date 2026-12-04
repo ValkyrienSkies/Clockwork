@@ -37,6 +37,7 @@ class WanderliteSpiderCoreRenderer(context: BlockEntityRendererProvider.Context)
         val vertices = buffers.getBuffer(RenderType.entityCutoutNoCull(texture))
         val t = (1.0 - (core.biteTicks - partial) / 8.0).coerceIn(0.0, 1.0)
         val chomp = when {
+            core.windup -> 1.0
             t < 0.32 -> t / 0.32
             t < 0.56 -> 1.0 - 1.55 * (t - 0.32) / 0.24
             else -> -0.55 * (1.0 - t) / 0.44

@@ -37,7 +37,7 @@ class WanderliteSpiderLegRenderer(context: EntityRendererProvider.Context) : Ent
     override fun render(entity: WanderliteSpiderLegEntity, yaw: Float, partialTick: Float, ms: PoseStack,
                         buffers: MultiBufferSource, light: Int) {
         val slot = entity.slot ?: return
-        if (entity.growth <= 0f) return
+        if (entity.segment != 0 || entity.growth <= 0f) return
         val ship = (entity.level() as ClientLevel).getLoadedShipManagingPos(entity.corePos) ?: return
         if (ship.id != entity.shipId) return
         val transform = ship.renderTransform

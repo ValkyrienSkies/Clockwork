@@ -1,6 +1,7 @@
 package org.valkyrienskies.clockwork
 
 import org.valkyrienskies.clockwork.content.adventure.fauna.spider.WanderliteSpiderController
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.WanderliteSpiderCoreBlock
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrServer
 import org.valkyrienskies.clockwork.content.physicalities.wheel.WheelContacts
 import org.valkyrienskies.clockwork.content.physicalities.wheel.WheelSurface
@@ -225,6 +226,7 @@ object ClockworkMod {
 
         }
 
+        InteractionEvent.RIGHT_CLICK_BLOCK.register(WanderliteSpiderCoreBlock::guardFace)
         InteractionEvent.RIGHT_CLICK_BLOCK.register(InteractionEvent.RightClickBlock { player, hand, pos, face ->
             LubricantItem.interact(player, hand, pos, face)
         })

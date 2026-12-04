@@ -4,11 +4,16 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import org.joml.Vector3d
 import org.joml.Vector3dc
+import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.bodies.PhysVsBody
 import org.valkyrienskies.core.api.ships.PhysShip
+import org.valkyrienskies.core.api.util.PhysTickOnly
 import org.valkyrienskies.core.api.world.PhysLevel
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.sin
 
+@OptIn(PhysTickOnly::class, VsBeta::class)
 internal class SpiderGait {
     private data class Foothold(val body: Long, val local: Vector3d, val world: Vector3d) {
         fun position(level: PhysLevel) = level.getBodyById(body)?.kinematics?.toWorld?.transformPosition(local, Vector3d())
@@ -29,31 +34,47 @@ internal class SpiderGait {
     private val feet = Array(SpiderLeg.entries.size) { Foot() }
     private var nextTripod = 0
     private var settle = 0.0
+    private var bracePhase = 0.0
+    var touchdowns = 0L
+        private set
     val supports = ArrayList<Support>(6)
     fun positions() = feet.map { Vector3d(it.position) }
 
     fun update(level: PhysLevel, ship: PhysShip, core: BlockPos, facing: Direction, alive: Int, center: Vector3dc,
-               travel: Vector3dc, turnRate: Double, load: Double, collapsed: Boolean, scale: Double, dt: Double) {
+               travel: Vector3dc, turnRate: Double, load: Double, plantOnly: Boolean, bracing: Boolean, scale: Double, dt: Double) {
         val rot = ship.kinematics.rotation
         val reach = SpiderLeg.REACH * scale
+        val speed = hypot(travel.x(), travel.z()) / scale + abs(turnRate)
+        val fast = (speed / 14.5).coerceIn(0.0, 1.0)
+        val swingTime = 0.19 - 0.092 * fast - 0.025 * load.coerceIn(0.0, 1.0)
+        val leadTime = 0.16 - 0.057 * fast
+        val maxLead = (0.95 + 0.38 * fast) * scale
+        var landed = false
         supports.clear()
         settle -= dt
+        if (bracing) bracePhase += dt * 13.0
         for (slot in SpiderLeg.entries) {
             val foot = feet[slot.ordinal]
             ship.kinematics.toWorld.transformPosition(slot.hip(core, facing), foot.hip)
             val offset = rot.transform(slot.stance(facing)).mul(scale)
             val rest = Vector3d(center).add(offset.x, 0.0, offset.z)
-            val lead = Vector3d(travel).mul(0.14).add(offset.z * turnRate * 0.14, 0.0, -offset.x * turnRate * 0.14)
-            if (lead.lengthSquared() > 0.95 * 0.95 * scale * scale) lead.normalize(0.95 * scale)
-            rest.add(lead)
-            val candidate = probe(level, ship, rest, 0.95 * scale, reach + scale, foot.hip, reach)
-            if (!slot.alive(alive)) {
+            val lead = Vector3d(travel).add(offset.z * turnRate, 0.0, -offset.x * turnRate).mul(leadTime)
+            if (lead.lengthSquared() > maxLead * maxLead) lead.normalize(maxLead)
+            var candidate = probe(level, ship, rest.add(lead), 0.95 * scale, reach + scale, foot.hip, reach)
+            if (candidate == null && lead.lengthSquared() > 0.05 * scale * scale)
+                candidate = probe(level, ship, rest.sub(lead), 0.95 * scale, reach + scale, foot.hip, reach)
+            if (bracing || !slot.alive(alive)) {
                 foot.hold = null
                 foot.candidate = null
                 foot.start = null
                 foot.phase = 1.0
                 foot.strideError = 0.0
-                foot.position.set(candidate?.world ?: rest.add(0.0, -1.4 * scale, 0.0))
+                if (bracing) {
+                    val twitch = sin(bracePhase + slot.tripod * Math.PI) * 0.13 * scale
+                    val low = center.y() - 0.9 * scale
+                    val height = maxOf(candidate?.world?.y ?: low, low) + 0.14 * scale + twitch
+                    foot.position.set(rest.x, height, rest.z)
+                } else foot.position.set(candidate?.world ?: rest.add(0.0, -1.4 * scale, 0.0))
                 continue
             }
             foot.candidate = candidate
@@ -80,22 +101,24 @@ internal class SpiderGait {
             val anchor = hold.position(level)
             foot.strideError = candidate?.world?.distance(anchor) ?: 0.0
             if (foot.phase < 1.0) {
-                foot.phase = minOf(1.0, foot.phase + dt / (0.19 - 0.06 * load.coerceIn(0.0, 1.0)))
+                foot.phase = minOf(1.0, foot.phase + dt / swingTime)
                 val t = foot.phase
                 val start = foot.start!!.position(level)
                 foot.position.set(start).lerp(anchor, t * t * (3.0 - 2.0 * t))
                 foot.position.y += 4.0 * t * (1.0 - t) * (0.44 * scale + 0.5 * abs(start.y - anchor.y))
                 if (t < 1.0) continue
                 foot.start = null
-                settle = 0.025 + 0.48 * ((load - 0.45) / 0.55).coerceIn(0.0, 1.0)
+                landed = true
+                settle = 0.032 - 0.021 * fast + 0.48 * ((load - 0.45) / 0.55).coerceIn(0.0, 1.0)
             }
             foot.position.set(anchor)
             val body = level.getBodyById(hold.body) ?: continue
             supports.add(Support(foot.hip, foot.position, body))
         }
-        if (collapsed || settle > 0.0 || feet.any { it.phase < 1.0 }) return
+        if (landed) touchdowns++
+        if (bracing || plantOnly || settle > 0.0 || feet.any { it.phase < 1.0 }) return
         val group = listOf(nextTripod, 1 - nextTripod).firstOrNull { tripod ->
-            SpiderLeg.entries.any { it.tripod == tripod && feet[it.ordinal].strideError > 0.49 * scale } &&
+            SpiderLeg.entries.any { it.tripod == tripod && feet[it.ordinal].strideError > (0.49 + 0.14 * fast) * scale } &&
                 SpiderLeg.entries.any { it.tripod != tripod && feet[it.ordinal].hold != null }
         } ?: return
         nextTripod = 1 - group

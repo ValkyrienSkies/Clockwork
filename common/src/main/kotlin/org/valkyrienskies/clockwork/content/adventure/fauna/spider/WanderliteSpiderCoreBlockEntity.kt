@@ -12,16 +12,25 @@ import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.Tag
 import net.minecraft.resources.ResourceKey
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.sounds.SoundEvent
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
+import net.minecraft.tags.DamageTypeTags
 import net.minecraft.world.damagesource.DamageSource
+import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.entity.Mob
 import net.minecraft.world.entity.player.Player
+import net.minecraft.world.entity.projectile.Projectile
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.ClipContext
+import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING
+import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
@@ -29,18 +38,38 @@ import org.valkyrienskies.clockwork.ClockworkBlocks
 import org.valkyrienskies.clockwork.ClockworkConfig
 import org.valkyrienskies.clockwork.ClockworkEntities
 import org.valkyrienskies.clockwork.ClockworkMod
+import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.ships.LoadedServerShip
+import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.transformAabbToWorld
+import org.valkyrienskies.mod.common.util.IEntityDraggingInformationProvider
 import org.valkyrienskies.mod.common.util.toMinecraft
 import org.valkyrienskies.mod.common.world.clipIncludeShips
+import java.util.Collections
 import java.util.UUID
+import java.util.WeakHashMap
 import kotlin.math.roundToLong
 
+@OptIn(GameTickOnly::class, VsBeta::class)
 class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCoreBlockEntity>, pos: BlockPos, state: BlockState) :
     SmartBlockEntity(type, pos, state) {
     private val config get() = ClockworkConfig.SERVER.wanderliteSpider
-    private class Leg(var health: Float, var regrowAt: Long = 0, var entity: WanderliteSpiderLegEntity? = null)
+    private class Leg(var health: Float, var regrowAt: Long = 0) {
+        val segments = arrayOfNulls<WanderliteSpiderLegEntity>(SpiderLeg.SEGMENTS)
+        private val projectiles = Collections.newSetFromMap(WeakHashMap<Entity, Boolean>())
+        private val hurtUntil = HashMap<Any, Long>()
+
+        fun accepts(source: DamageSource, tick: Long): Boolean {
+            val direct = source.directEntity
+            val explosion = source.`is`(DamageTypeTags.IS_EXPLOSION)
+            if (!explosion && direct != null && (direct is Projectile || source.`is`(DamageTypeTags.IS_PROJECTILE)))
+                return projectiles.add(direct)
+            hurtUntil.values.removeIf { it <= tick }
+            val key = if (explosion) source else direct?.id ?: source.type()
+            return hurtUntil.putIfAbsent(key, tick + if (explosion) 1L else 5L) == null
+        }
+    }
     private val legs = Array(SpiderLeg.entries.size) { Leg(config.legMaxHealth.toFloat()) }
     private var attachedShip: LoadedServerShip? = null
     private var controller: WanderliteSpiderController? = null
@@ -48,6 +77,15 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
     private var ownerUuid: UUID? = null
     private var crippledFeedings = 0
     private var lastBite = 0L
+    private var lastSnap = Long.MIN_VALUE
+    private var hadTarget = false
+    private var nextChitter = 0L
+    private var nextLook = 0L
+    private var lookUntil = 0L
+    private var lookAt: Vec3? = null
+    private var previousPose: WanderliteSpiderController.Pose? = null
+    internal var windup = false
+        private set
     internal var biteTicks = 0
         private set
     internal var seat: WanderliteSpiderSeatEntity? = null
@@ -59,6 +97,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         super.tick()
         if (biteTicks > 0) biteTicks--
         val world = level as? ServerLevel ?: return
+        clearFace(world)
         val ship = world.getLoadedShipManagingPos(blockPos)
         if (ship !== attachedShip) {
             if (attachedShip != null) detach()
@@ -78,10 +117,113 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         val facing = blockState.getValue(FACING)
         val center = ship.shipToWorld.transformPosition(SpiderLeg.center(blockPos))
         val mask = updateLegs(world, ship, center, facing, pose)
-        val prey = if (blockState.getValue(WanderliteSpiderCoreBlock.TAMED)) null else hunt(world, ship, center, facing, mask)
+        val tamed = blockState.getValue(WanderliteSpiderCoreBlock.TAMED)
+        val riderOnBack = !tamed && !collapsed && Integer.bitCount(mask) >= 3 && world.players().any {
+            it.isAlive && !it.isCreative && !it.isSpectator && standingOn(it, ship.id)
+        }
+        val prey = if (tamed || riderOnBack) null else hunt(world, ship, center, facing, mask)
+        if (prey != null && !hadTarget) {
+            sound(world, center, SoundEvents.SPIDER_AMBIENT, 0.9f, 0.8f)
+            sound(world, center, SoundEvents.AMETHYST_BLOCK_RESONATE, 0.6f, 0.78f)
+        }
+        hadTarget = prey != null
         val driver = seat?.takeIf { it.isVehicle && !it.isRemoved }
+        val idle = prey == null && driver == null && !riderOnBack
+        val interest = if (idle) idleLook(world, center, tamed, ship.id) else null
+        updateSounds(world, center, tamed, idle, pose)
         control.command = WanderliteSpiderController.Command(blockPos, facing, mask, driver?.forward ?: 0,
-            driver?.steer ?: 0, prey, driver?.jump ?: 0L, lastBite)
+            driver?.steer ?: 0, tamed, driver?.sprinting == true, riderOnBack, prey, interest, driver?.jump ?: 0L, lastBite)
+    }
+
+    internal fun clearFace(world: ServerLevel) {
+        val front = blockPos.relative(blockState.getValue(FACING))
+        if (!world.isLoaded(front)) return
+        val state = world.getBlockState(front)
+        if (state.isAir || state.getDestroySpeed(world, front) < 0f) return
+        val cleared = if (state.block is LiquidBlock) world.setBlockAndUpdate(front, Blocks.AIR.defaultBlockState())
+            else world.destroyBlock(front, true)
+        if (cleared) snapAtBlock(world)
+    }
+
+    internal fun snapAtBlock(world: ServerLevel) {
+        if (lastSnap == world.gameTime) return
+        lastSnap = world.gameTime
+        biteTicks = 6
+        sendData()
+        sound(world, worldPoint(world), SoundEvents.FOX_BITE, 0.8f, 1.1f)
+    }
+
+    private fun standingOn(entity: LivingEntity, shipId: Long): Boolean {
+        val drag = (entity as IEntityDraggingInformationProvider).draggingInformation
+        return !entity.isPassenger && drag.lastShipStoodOn == shipId && drag.ticksSinceStoodOnShip <= 2 && drag.isEntityBeingDraggedByAShip()
+    }
+
+    private fun idleLook(world: ServerLevel, center: Vector3d, tamed: Boolean, shipId: Long): Vec3? {
+        val now = world.gameTime
+        if (now >= nextLook) {
+            nextLook = now + 65 + world.random.nextInt(105)
+            lookUntil = now + 25 + world.random.nextInt(30)
+            val range = if (tamed) 9.0 else (config.aggroRange + 4.0).coerceIn(9.0, 32.0)
+            val point = center.toMinecraft()
+            val nearby = world.getEntitiesOfClass(LivingEntity::class.java, AABB.ofSize(point, 2 * range, 2 * range, 2 * range)) {
+                it.isAlive && !it.isSpectator && (it is Player || it is Mob) && it.distanceToSqr(point) <= range * range &&
+                    !standingOn(it, shipId)
+            }
+            lookAt = nearby.minByOrNull { it.distanceToSqr(point) }?.position()
+        }
+        return if (now < lookUntil) lookAt else null
+    }
+
+    private fun updateSounds(world: ServerLevel, center: Vector3d, tamed: Boolean, idle: Boolean, pose: WanderliteSpiderController.Pose?) {
+        val last = previousPose
+        previousPose = pose
+        val opening = !tamed && pose?.pounce == WanderliteSpiderController.Pounce.WINDUP
+        var sync = windup != opening
+        windup = opening
+        if (opening && sync) {
+            sound(world, center, SoundEvents.SPIDER_AMBIENT, 1f, 1.38f)
+            sound(world, center, SoundEvents.AMETHYST_BLOCK_RESONATE, 0.65f, 1.2f)
+        }
+        if (pose != null) {
+            if (!tamed && pose.pounce == WanderliteSpiderController.Pounce.LAUNCH && pose.pounce != last?.pounce) {
+                biteTicks = 8
+                sync = true
+                sound(world, center, SoundEvents.FOX_BITE, 1f, 0.95f)
+                sound(world, center, SoundEvents.SPIDER_AMBIENT, 0.85f, 1.55f)
+                sound(world, center, SoundEvents.AMETHYST_BLOCK_CHIME, 0.65f, 1.45f)
+            }
+            if (pose.touchdowns != (last?.touchdowns ?: 0L)) {
+                val volume = (0.16 + 0.018 * pose.speed.coerceAtMost(15.0)).toFloat()
+                val pitch = 1.05f + world.random.nextFloat() * 0.25f
+                sound(world, center, SoundEvents.SPIDER_STEP, volume, pitch)
+                sound(world, center, SoundEvents.AMETHYST_CLUSTER_STEP, volume * 0.48f, pitch + 0.28f)
+            }
+            if (!tamed && pose.bucks != (last?.bucks ?: 0L)) {
+                biteTicks = 6
+                sync = true
+                sound(world, center, SoundEvents.SPIDER_AMBIENT, 0.78f, 1.22f)
+            }
+            if (pose.heaves != (last?.heaves ?: 0L)) {
+                sound(world, center, SoundEvents.AMETHYST_BLOCK_RESONATE, 0.88f, 0.55f)
+                sound(world, center, SoundEvents.SPIDER_AMBIENT, 0.7f, 0.72f)
+                world.sendParticles(ParticleTypes.ELECTRIC_SPARK, center.x, center.y, center.z, 12, 0.65, 0.3, 0.65, 0.06)
+            }
+        }
+        if (world.gameTime >= nextChitter) {
+            if (idle && nextChitter != 0L) {
+                val pitch = if (tamed) 1.46f else 1.03f
+                sound(world, center, SoundEvents.SPIDER_AMBIENT, if (tamed) 0.25f else 0.38f, pitch)
+                sound(world, center, SoundEvents.AMETHYST_BLOCK_CHIME, 0.16f, pitch + 0.15f)
+                if (biteTicks == 0) biteTicks = 4
+                sync = true
+            }
+            nextChitter = world.gameTime + 100 + world.random.nextInt(101)
+        }
+        if (sync) sendData()
+    }
+
+    private fun sound(world: ServerLevel, point: Vector3d, event: SoundEvent, volume: Float, pitch: Float) {
+        world.playSound(null, point.x, point.y, point.z, event, SoundSource.NEUTRAL, volume, pitch)
     }
 
     private fun updateLegs(world: ServerLevel, ship: LoadedServerShip, center: Vector3d, facing: Direction,
@@ -103,14 +245,13 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
             val toe = pose?.feet?.get(slot.ordinal) ?: Vector3d(center).fma(scale, outward).add(0.0, -SpiderLeg.RIDE_HEIGHT * scale, 0.0)
             val knee = SpiderLeg.knee(hip, toe, outward.normalize(), scale)
             val load = pose?.strain ?: 0.0
-            val entity = leg.entity
-            if (entity != null && !entity.isRemoved) {
-                entity.update(facing, toe, knee, growth, load)
-            } else {
-                val fresh = ClockworkEntities.WANDERLITE_SPIDER_LEG.create(world) ?: continue
-                fresh.bind(blockPos, ship.id, slot)
-                fresh.update(facing, toe, knee, growth, load)
-                if (world.addFreshEntity(fresh)) leg.entity = fresh
+            for (segment in leg.segments.indices) {
+                val existing = leg.segments[segment]?.takeUnless { it.isRemoved }
+                val entity = existing ?: ClockworkEntities.WANDERLITE_SPIDER_LEG.create(world)?.also {
+                    it.bind(blockPos, ship.id, slot, segment)
+                } ?: continue
+                entity.update(facing, toe, SpiderLeg.segmentCenter(segment, hip, knee, toe), growth, load, scale.toFloat())
+                if (existing == null && world.addFreshEntity(entity)) leg.segments[segment] = entity
             }
             if (load > 0.75 && growth == 1f && world.random.nextInt(if (load > 1.0) 48 else 140) == 0) {
                 world.sendParticles(ParticleTypes.ELECTRIC_SPARK, knee.x, knee.y, knee.z, 2, 0.09, 0.08, 0.09, 0.02)
@@ -120,23 +261,25 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         return mask
     }
 
-    internal fun owns(entity: WanderliteSpiderLegEntity) = entity.slot?.let { legs[it.ordinal].entity === entity } == true
+    internal fun owns(entity: WanderliteSpiderLegEntity) = entity.slot?.let { legs[it.ordinal].segments.getOrNull(entity.segment) === entity } == true
 
-    internal fun damage(entity: WanderliteSpiderLegEntity, amount: Float): Boolean {
+    internal fun damage(entity: WanderliteSpiderLegEntity, source: DamageSource, amount: Float): Boolean {
         val world = level as? ServerLevel ?: return false
-        val leg = entity.slot?.let { legs[it.ordinal] } ?: return false
-        if (leg.entity !== entity || leg.health <= 0f) return false
+        val slot = entity.slot ?: return false
+        val leg = legs[slot.ordinal]
+        if (!owns(entity) || leg.health <= 0f || !leg.accepts(source, world.gameTime)) return false
         leg.health = (leg.health - amount).coerceAtLeast(0f)
         val shattered = leg.health == 0f
         if (shattered) {
             leg.regrowAt = world.gameTime + (config.legRegenSeconds * 20).roundToLong().coerceAtLeast(1)
-            entity.growth = 0f
+            for (segment in leg.segments) segment?.growth = 0f
             controller?.let { control ->
-                control.command = control.command?.let { it.copy(alive = it.alive and (1 shl entity.slot!!.ordinal).inv()) }
+                control.command = control.command?.let { it.copy(alive = it.alive and (1 shl slot.ordinal).inv()) }
             }
         }
         val point = entity.boundingBox.center
-        world.broadcastEntityEvent(entity, 2)
+        SpiderImpact.from(world, source, amount, point)?.let { controller?.queueImpact(it) }
+        leg.segments[0]?.let { world.broadcastEntityEvent(it, 2) }
         world.sendParticles(BlockParticleOption(ParticleTypes.BLOCK, ClockworkBlocks.WANDERLITE_BLOCK.defaultState),
             point.x, point.y, point.z, if (shattered) 28 else 5, 0.18, 0.18, 0.18, if (shattered) 0.18 else 0.04)
         world.playSound(null, point.x, point.y, point.z, if (shattered) SoundEvents.AMETHYST_CLUSTER_BREAK else SoundEvents.AMETHYST_BLOCK_HIT,
@@ -183,7 +326,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         if (success) {
             ownerUuid = player.uuid
             world.setBlockAndUpdate(blockPos, blockState.setValue(WanderliteSpiderCoreBlock.TAMED, true))
-            controller?.let { it.command = it.command?.copy(target = null) }
+            controller?.let { it.command = it.command?.copy(tamed = true, target = null, riderOnBack = false) }
             world.playSound(null, center.x, center.y, center.z, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.NEUTRAL, 1f, 1.3f)
         }
         world.sendParticles(if (success) ParticleTypes.HEART else ParticleTypes.ELECTRIC_SPARK,
@@ -231,9 +374,11 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         }
         controller = null
         attachedShip = null
+        previousPose = null
+        hadTarget = false
         for (leg in legs) {
-            leg.entity?.discard()
-            leg.entity = null
+            for (segment in leg.segments) segment?.discard()
+            leg.segments.fill(null)
         }
         seat?.ejectPassengers()
         seat?.discard()
@@ -249,6 +394,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         super.write(tag, clientPacket)
         if (clientPacket) {
             tag.putInt("BiteTicks", biteTicks)
+            tag.putBoolean("Windup", windup)
             return
         }
         ownerUuid?.let { tag.putUUID("Owner", it) }
@@ -266,6 +412,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         super.read(tag, clientPacket)
         if (clientPacket) {
             biteTicks = tag.getInt("BiteTicks")
+            windup = tag.getBoolean("Windup")
             return
         }
         ownerUuid = if (tag.hasUUID("Owner")) tag.getUUID("Owner") else null

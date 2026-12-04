@@ -507,10 +507,16 @@ object ClockworkConfig {
         var biteDamage = 6.0
 
         @ConfigEntry(min = 0.0, description = "Unladen forward walking speed in blocks per second.")
-        var walkSpeed = 5.5
+        var walkSpeed = 7.5
+
+        @ConfigEntry(min = 0.0, description = "Unladen walking speed with a rider in blocks per second.")
+        var tamedWalkSpeed = 11.5
+
+        @ConfigEntry(min = 0.0, description = "Unladen sprinting speed with a rider in blocks per second.")
+        var tamedSprintSpeed = 14.5
 
         @ConfigEntry(min = 0.0, description = "Unladen turning speed in radians per second.")
-        var turnSpeed = 2.2
+        var turnSpeed = 2.6
 
         @ConfigEntry(min = 0.0, description = "Distance in blocks at which a wild spider starts hunting players.")
         var aggroRange = 18.0

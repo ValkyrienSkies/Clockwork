@@ -4,21 +4,24 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket
+import net.minecraft.network.syncher.EntityDataAccessor
 import net.minecraft.network.syncher.EntityDataSerializers
 import net.minecraft.network.syncher.SynchedEntityData
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EntityType
+import net.minecraft.world.entity.Pose
 import net.minecraft.world.level.Level
 import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.joml.Vector3f
+import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 
+@OptIn(GameTickOnly::class)
 class WanderliteSpiderLegEntity(type: EntityType<*>, level: Level) : Entity(type, level) {
     init {
-        noPhysics = true
         isNoGravity = true
     }
 
@@ -26,6 +29,7 @@ class WanderliteSpiderLegEntity(type: EntityType<*>, level: Level) : Entity(type
     internal val facing: Direction get() = entityData.get(FACING)
     internal val slot get() = SpiderLeg.entries.getOrNull(entityData.get(SLOT))
     internal val shipId get() = entityData.get(SHIP)
+    internal val segment get() = entityData.get(SEGMENT)
     internal var growth: Float
         get() = entityData.get(GROWTH)
         set(value) = entityData.set(GROWTH, value)
@@ -35,20 +39,31 @@ class WanderliteSpiderLegEntity(type: EntityType<*>, level: Level) : Entity(type
     private var previousFoot: Vector3d? = null
     private var currentFoot: Vector3d? = null
 
-    internal fun bind(core: BlockPos, shipId: Long, slot: SpiderLeg) {
+    internal fun bind(core: BlockPos, shipId: Long, slot: SpiderLeg, segment: Int) {
         entityData.set(CORE, core)
         entityData.set(SHIP, shipId)
         entityData.set(SLOT, slot.ordinal)
+        entityData.set(SEGMENT, segment)
     }
 
-    internal fun update(facing: Direction, toe: Vector3dc, knee: Vector3dc, size: Float, load: Double) {
-        entityData.set(FACING, facing)
-        val cell = BlockPos.containing(toe.x(), toe.y(), toe.z())
-        entityData.set(FOOT_CELL, cell)
-        entityData.set(FOOT_OFFSET, Vector3f((toe.x() - cell.x).toFloat(), (toe.y() - cell.y).toFloat(), (toe.z() - cell.z).toFloat()))
-        entityData.set(STRAIN, (load * 100.0).toInt().coerceIn(0, 200))
+    internal fun update(facing: Direction, toe: Vector3dc, center: Vector3dc, size: Float, load: Double, scale: Float) {
+        if (segment == 0) {
+            entityData.set(FACING, facing)
+            val cell = BlockPos.containing(toe.x(), toe.y(), toe.z())
+            entityData.set(FOOT_CELL, cell)
+            entityData.set(FOOT_OFFSET, Vector3f((toe.x() - cell.x).toFloat(), (toe.y() - cell.y).toFloat(), (toe.z() - cell.z).toFloat()))
+            entityData.set(STRAIN, (load * 100.0).toInt().coerceIn(0, 200))
+        }
+        entityData.set(SCALE, scale)
         growth = size
-        setPos(knee.x(), knee.y() - bbHeight * 0.5, knee.z())
+        setPos(center.x(), center.y() - bbHeight * 0.5, center.z())
+    }
+
+    override fun getDimensions(pose: Pose) = super.getDimensions(pose).scale(entityData.get(SCALE))
+
+    override fun onSyncedDataUpdated(key: EntityDataAccessor<*>) {
+        super.onSyncedDataUpdated(key)
+        if (key == SCALE) refreshDimensions()
     }
 
     private fun syncedFoot(): Vector3d {
@@ -67,21 +82,21 @@ class WanderliteSpiderLegEntity(type: EntityType<*>, level: Level) : Entity(type
         if (hurtTicks > 0) hurtTicks--
         val world = level() as? ServerLevel
         if (world == null) {
-            if (slot != null) {
+            if (segment == 0 && slot != null) {
                 previousFoot = currentFoot
                 currentFoot = syncedFoot()
             }
-        } else if (!world.hasChunkAt(corePos) || world.getLoadedShipManagingPos(corePos)?.id != shipId ||
+        } else if (!world.isLoaded(corePos) || world.getLoadedShipManagingPos(corePos)?.id != shipId ||
             (world.getBlockEntity(corePos) as? WanderliteSpiderCoreBlockEntity)?.owns(this) != true) discard()
     }
 
     override fun isPickable() = !isRemoved && growth >= 1f
     override fun isPushable() = false
-    override fun getBoundingBoxForCulling() = boundingBox.inflate(SpiderLeg.REACH)
+    override fun getBoundingBoxForCulling() = boundingBox.inflate(SpiderLeg.REACH * entityData.get(SCALE))
     override fun hurt(source: DamageSource, amount: Float): Boolean {
         if (!isPickable || isInvulnerableTo(source) || !amount.isFinite() || amount <= 0f) return false
         val world = level() as? ServerLevel ?: return true
-        return (world.getBlockEntity(corePos) as? WanderliteSpiderCoreBlockEntity)?.damage(this, amount) == true
+        return (world.getBlockEntity(corePos) as? WanderliteSpiderCoreBlockEntity)?.damage(this, source, amount) == true
     }
 
     override fun handleEntityEvent(event: Byte) {
@@ -97,6 +112,8 @@ class WanderliteSpiderLegEntity(type: EntityType<*>, level: Level) : Entity(type
         entityData.define(FOOT_OFFSET, Vector3f())
         entityData.define(GROWTH, 1f)
         entityData.define(STRAIN, 0)
+        entityData.define(SEGMENT, 0)
+        entityData.define(SCALE, 1f)
     }
 
     override fun readAdditionalSaveData(tag: CompoundTag) {}
@@ -112,5 +129,7 @@ class WanderliteSpiderLegEntity(type: EntityType<*>, level: Level) : Entity(type
         private val FOOT_OFFSET = SynchedEntityData.defineId(WanderliteSpiderLegEntity::class.java, EntityDataSerializers.VECTOR3)
         private val GROWTH = SynchedEntityData.defineId(WanderliteSpiderLegEntity::class.java, EntityDataSerializers.FLOAT)
         private val STRAIN = SynchedEntityData.defineId(WanderliteSpiderLegEntity::class.java, EntityDataSerializers.INT)
+        private val SEGMENT = SynchedEntityData.defineId(WanderliteSpiderLegEntity::class.java, EntityDataSerializers.INT)
+        private val SCALE = SynchedEntityData.defineId(WanderliteSpiderLegEntity::class.java, EntityDataSerializers.FLOAT)
     }
 }
