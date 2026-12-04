@@ -211,7 +211,7 @@ object ClockworkBlocks {
             .initialProperties { SharedProperties.stone() }
             .transform(axeOrPickaxe())
             .properties {
-                it.lightLevel { state: BlockState? -> PhysBearingBlock.getLight(state) }
+                it.forceSolidOn().lightLevel { state: BlockState? -> PhysBearingBlock.getLight(state) }
             }
             .addLayer { Supplier { RenderType.cutout() } }
             .blockstate { c: DataGenContext<Block?, GimbalBearingBlock>, p: RegistrateBlockstateProvider ->
