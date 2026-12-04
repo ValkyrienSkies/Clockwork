@@ -16,6 +16,7 @@ import org.valkyrienskies.core.api.ships.ClientShip
 import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
 import org.valkyrienskies.mod.common.world.clipIncludeShips
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.round
 
@@ -87,6 +88,15 @@ data class GatemakyrTarget(val position: Vec3, val face: Direction, val shipId: 
             if (!supported(level, block, face)) return false
         }
         return true
+    }
+
+    internal fun overlapsFace(other: GatemakyrTarget): Boolean {
+        if (shipId != other.shipId || face != other.face) return false
+        val frame = localFrame()
+        val offset = other.position.subtract(position)
+        return abs(offset.dot(frame.normal)) < 1e-6 &&
+            abs(offset.dot(frame.u)) < (width + other.width) / 2.0 &&
+            abs(offset.dot(frame.v)) < (height + other.height) / 2.0
     }
 
     fun canPlace(level: Level) = available(level) && (surface || GatemakyrClearance.open(level, this))

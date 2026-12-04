@@ -180,13 +180,18 @@ object GatemakyrServer {
             val other = state.rifts[partnerKey]
             val target = (impact ?: planned).fitTo(other?.target)
             if (!target.canPlace(level)) continue
-            if (other != null) {
-                val resized = other.target!!.fitTo(target)
+            val key = shot.owner to shot.side
+            val resized = other?.target?.fitTo(target)
+            if (state.rifts.any { (existingKey, rift) ->
+                    val existing = if (existingKey == partnerKey) resized else rift.target
+                    existingKey != key && existing != null && target.overlapsFace(existing)
+                }) continue
+            if (other != null && resized != null) {
                 state.rifts[partnerKey] = GatemakyrEffectPacket(other.dimension, other.owner, other.kind, other.side, other.startedAt, target = resized)
             }
             val rift = GatemakyrEffectPacket(level.dimension().location(), shot.owner, GatemakyrEffectPacket.Kind.RIFT, shot.side,
                 now, target = target)
-            state.rifts.put(shot.owner to shot.side, rift)?.let { close(level, it) }
+            state.rifts.put(key, rift)?.let { close(level, it) }
             while (state.rifts.size > 128) state.rifts.remove(state.rifts.keys.first())?.let {
                 close(level, it)
                 forgetPair(level, state, it.owner)
