@@ -6,6 +6,7 @@ import dev.architectury.registry.registries.DeferredRegister
 import net.minecraft.core.registries.Registries
 import net.minecraft.resources.ResourceKey
 import net.minecraft.tags.BiomeTags
+import net.minecraft.world.level.biome.Biomes
 import net.minecraft.world.level.levelgen.GenerationStep
 import org.valkyrienskies.clockwork.content.worldgen.TarPitFeature
 
@@ -23,7 +24,7 @@ object ClockworkWorldgen {
                 ResourceKey.create(Registries.PLACED_FEATURE, ClockworkMod.asResource("wanderlite_ore"))
             )
 
-            if (ctx.hasTag(BiomeTags.IS_OVERWORLD)) {
+            if (ctx.key.orElse(null) == Biomes.DESERT.location()) {
                 mutable.generationProperties.addFeature(
                     GenerationStep.Decoration.LAKES,
                     ResourceKey.create(Registries.PLACED_FEATURE, ClockworkMod.asResource("tar_pit"))
