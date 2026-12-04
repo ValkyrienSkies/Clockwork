@@ -10,6 +10,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.valkyrienskies.clockwork.content.logistics.gas.particles.KelvinAirParticle;
 import org.valkyrienskies.clockwork.content.physicalities.gas_thruster.GasThrusterBlockEntity;
 
 @Mixin(Particle.class)
@@ -31,10 +32,23 @@ abstract class MixinThrusterParticle {
         GasThrusterBlockEntity.ExhaustMotion hit = GasThrusterBlockEntity.sweepExhaust(level, new Vec3(x, y, z), new Vec3(dx, dy, dz));
         if (hit == null) return;
         Vec3 p = hit.getPosition(), v = hit.getVelocity();
+        if (!clockwork$isFinite(p) || !clockwork$isFinite(v)) {
+            remove();
+            ci.cancel();
+            return;
+        }
         setPos(p.x, p.y, p.z);
         if (hit.getCrossedGate()) { xo = p.x; yo = p.y; zo = p.z; }
         xd = v.x; yd = v.y; zd = v.z;
+        if ((Object) this instanceof KelvinAirParticle air) {
+            air.onExhaustRedirect(p, v);
+        }
         if (hit.getStopped()) remove();
         ci.cancel();
+    }
+
+    @Unique
+    private static boolean clockwork$isFinite(Vec3 vector) {
+        return Double.isFinite(vector.x) && Double.isFinite(vector.y) && Double.isFinite(vector.z);
     }
 }
