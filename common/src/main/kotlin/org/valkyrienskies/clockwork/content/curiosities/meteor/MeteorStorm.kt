@@ -1,17 +1,25 @@
 package org.valkyrienskies.clockwork.content.curiosities.meteor
 
+import net.minecraft.Util
 import net.minecraft.core.BlockPos
-import net.minecraft.core.particles.BlockParticleOption
-import net.minecraft.core.particles.ParticleTypes
-import net.minecraft.core.Vec3i
 import net.minecraft.server.level.ServerLevel
-import net.minecraft.util.Mth
+import net.minecraft.server.level.TicketType
+import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.level.ChunkPos
+import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.level.levelgen.Heightmap
-import org.joml.RoundingMode
+import net.minecraft.world.level.levelgen.SingleThreadedRandomSource
+import net.minecraft.world.level.levelgen.synth.PerlinNoise
+import net.minecraft.world.phys.AABB
+import net.minecraft.world.phys.Vec3
+import org.joml.Quaterniond
 import org.joml.Vector3d
 import org.joml.Vector3i
 import org.valkyrienskies.clockwork.ClockworkBlocks
+import org.valkyrienskies.clockwork.ClockworkConfig
 import org.valkyrienskies.clockwork.ClockworkMod
 import org.valkyrienskies.clockwork.ClockworkPackets
 import org.valkyrienskies.clockwork.ClockworkSounds
@@ -19,309 +27,518 @@ import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.attachment.getAttachment
 import org.valkyrienskies.core.api.events.CollisionEvent
 import org.valkyrienskies.core.api.ships.LoadedServerShip
+import org.valkyrienskies.core.api.ships.ServerShip
+import org.valkyrienskies.core.api.ships.ShipTeleportData
 import org.valkyrienskies.core.api.util.GameTickOnly
+import org.valkyrienskies.core.api.util.PhysTickOnly
+import org.valkyrienskies.core.api.world.PhysLevel
+import org.valkyrienskies.core.internal.ships.VsiServerShip
 import org.valkyrienskies.mod.api.dimensionId
+import org.valkyrienskies.mod.api.toJOML
 import org.valkyrienskies.mod.api.toMinecraft
 import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.valkyrienskies.mod.common.forEach
 import org.valkyrienskies.mod.common.shipObjectWorld
+import org.valkyrienskies.mod.common.vsCore
+import org.valkyrienskies.mod.common.yRange
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
-import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-@OptIn(VsBeta::class)
+@OptIn(VsBeta::class, GameTickOnly::class, PhysTickOnly::class)
 object MeteorStorm {
-    private data class CollisionShips(val shipIdA: Long, val shipIdB: Long)
+    private const val SYNC_RANGE = 512
+    private const val BUILD_TIMEOUT = 1200L
+    private val meteorChunkTicket = TicketType.create("clockwork_meteor", Comparator.naturalOrder<Long>(), 200)
+    private val dimensions = ConcurrentHashMap<String, DimensionMeteors>()
+    private val config get() = ClockworkConfig.SERVER.meteor
 
-    private val collisionsByDimension = ConcurrentHashMap<String, ConcurrentLinkedQueue<CollisionShips>>()
-    private val pendingMeteorShips = ConcurrentHashMap<String, ConcurrentHashMap<Long, PendingMeteor>>()
-    private val pendingGroundContacts = ConcurrentHashMap<String, ConcurrentHashMap<Long, Boolean>>()
+    private class DimensionMeteors {
+        val incoming = mutableListOf<IncomingMeteor>()
+        val flights = ConcurrentHashMap<Long, Flight>()
+        val activeMeteorShipIds = flights.keys
+        @Volatile var groundId: Long? = null
+        var restored = false
+    }
 
-    private data class PendingMeteor(val spawnPos: BlockPos, var touchedGround: Boolean = false)
+    private class IncomingMeteor(
+        val position: Vec3, val velocity: Vec3, val queuedAt: Long, val plan: CompletableFuture<GeneratedMeteor>
+    ) {
+        var build: MeteorBuild? = null
+    }
+
+    private class MeteorBuild(val id: Long, val center: Vector3i, val meteor: GeneratedMeteor) {
+        private val chunks = HashMap<Long, LevelChunk>()
+        private val pos = BlockPos.MutableBlockPos()
+        private val skyFaces = ArrayList<BlockPos>()
+        private var cursor = 0
+
+        fun place(level: ServerLevel, budget: Int): Boolean {
+            if (level.gameTime % 100L == 0L) {
+                for (chunk in chunks.values) level.chunkSource.addRegionTicket(meteorChunkTicket, chunk.pos, 2, id)
+            }
+            if (cursor == meteor.blocks.size) return true
+            val end = minOf(cursor + budget, meteor.blocks.size)
+            while (cursor < end) {
+                val block = meteor.blocks[cursor++]
+                pos.set(center.x + block.x, center.y + block.y, center.z + block.z)
+                val chunkX = pos.x shr 4
+                val chunkZ = pos.z shr 4
+                val chunk = chunks.getOrPut(ChunkPos.asLong(chunkX, chunkZ)) {
+                    level.chunkSource.addRegionTicket(meteorChunkTicket, ChunkPos(chunkX, chunkZ), 2, id)
+                    level.getChunk(chunkX, chunkZ)
+                }
+                val state = when (block.material) {
+                    MeteorMaterial.NYX -> ClockworkBlocks.NYX.defaultState
+                    MeteorMaterial.CHARGED_NYX -> ClockworkBlocks.CHARGED_NYX.defaultState
+                    MeteorMaterial.WANDERLITE_NYX_ORE -> ClockworkBlocks.WANDERLITE_NYX_ORE.defaultState
+                }
+                chunk.setBlockState(pos, state, false)
+                chunk.isUnsaved = true
+                val changed = pos.immutable()
+                level.chunkSource.blockChanged(changed)
+                if (block.exposedAbove) skyFaces.add(changed)
+            }
+            if (cursor < meteor.blocks.size) return false
+            skyFaces.forEach { level.chunkSource.lightEngine.checkBlock(it) }
+            skyFaces.clear()
+            return true
+        }
+    }
+
+    private data class Impact(val position: Vec3?, val speed: Double)
+
+    private class Flight(var spawnedAtTick: Long, var position: Vec3, initialSpeed: Double) {
+        private val speeds = DoubleArray(6) { initialSpeed }
+        private var cursor = 0
+        @Volatile var peakSpeed = initialSpeed
+            private set
+        @Volatile var impact: Impact? = null
+
+        fun sample(speed: Double) {
+            speeds[cursor] = speed
+            cursor = (cursor + 1) % speeds.size
+            peakSpeed = speeds.max()
+        }
+    }
+
+    fun physicsTick(level: PhysLevel) {
+        val state = dimensions[level.dimension] ?: return
+        for ((id, flight) in state.flights) {
+            flight.sample(level.getShipById(id)?.velocity?.length() ?: 0.0)
+        }
+    }
 
     fun onCollision(event: CollisionEvent) {
-        collisionsByDimension.computeIfAbsent(event.dimensionId) { ConcurrentLinkedQueue() }
-            .add(CollisionShips(event.shipIdA, event.shipIdB))
+        val state = dimensions[event.dimensionId] ?: return
+        val ground = state.groundId ?: return
+        val meteorId = when (ground) {
+            event.shipIdA -> event.shipIdB
+            event.shipIdB -> event.shipIdA
+            else -> return
+        }
+        val flight = state.flights[meteorId] ?: return
+        if (flight.impact != null) return
+        val contact = event.contactPoints.maxByOrNull { it.velocity.lengthSquared() }
+        val speed = maxOf(flight.peakSpeed, contact?.velocity?.length() ?: 0.0,
+            event.physLevel.getShipById(meteorId)?.velocity?.length() ?: 0.0)
+        if (!speed.isFinite() || speed < config.crashSpeedThreshold) return
+        flight.impact = Impact(contact?.position?.takeIf { it.isFinite }?.toMinecraft(), speed)
+    }
+
+    fun onShipLoad(ship: LoadedServerShip) {
+        val attachment = ship.getAttachment<MeteorShipAttachment>() ?: return
+        val state = dimensions.computeIfAbsent(ship.chunkClaimDimension) { DimensionMeteors() }
+        state.flights.computeIfAbsent(ship.id) {
+            Flight(attachment.spawnedAtTick, ship.transform.positionInWorld.toMinecraft(), ship.velocity.length())
+        }
+    }
+
+    fun count(level: ServerLevel): Int {
+        val state = dimensions[level.dimensionId] ?: return 0
+        return state.incoming.size + state.activeMeteorShipIds.size
+    }
+
+    fun spawn(level: ServerLevel, position: Vec3, straightDown: Boolean = false): Boolean {
+        val velocity = if (straightDown) Vec3(0.0, -maxOf(config.entrySpeedMin, config.entrySpeedMax), 0.0)
+            else entryVelocity(level)
+        if (!queue(level, position, velocity)) return false
+        val pos = BlockPos.containing(position)
+        if (!level.hasChunkAt(pos)) {
+            level.chunkSource.addRegionTicket(meteorChunkTicket, ChunkPos(pos), 2, pos.asLong())
+        }
+        return true
+    }
+
+    private fun queue(level: ServerLevel, position: Vec3, velocity: Vec3): Boolean {
+        if (count(level) >= config.maxActiveMeteors) return false
+        val seed = level.random.nextLong()
+        val density = ClockworkConfig.SERVER.wanderlite.meteorDensity
+        val plan = CompletableFuture.supplyAsync({ MeteorGenerator.plan(seed, density) }, Util.backgroundExecutor())
+        dimensions.computeIfAbsent(level.dimensionId) { DimensionMeteors() }.incoming
+            .add(IncomingMeteor(position, velocity, level.gameTime, plan))
+        return true
+    }
+
+    private fun entryVelocity(level: ServerLevel): Vec3 {
+        val speed = config.entrySpeedMin + level.random.nextDouble() * (config.entrySpeedMax - config.entrySpeedMin)
+        val tilt = Math.toRadians(25.0 + level.random.nextDouble() * 25.0)
+        val bearing = level.random.nextDouble() * 2.0 * PI
+        return Vec3(speed * sin(tilt) * cos(bearing), -speed * cos(tilt), speed * sin(tilt) * sin(bearing))
+    }
+
+    internal fun spawnShowerMeteor(level: ServerLevel) {
+        if (count(level) >= config.maxActiveMeteors) return
+        val players = level.players().filterNot { it.isSpectator }
+        if (players.isEmpty()) return
+        val player = players[level.random.nextInt(players.size)]
+        val inner = config.minSpawnDistance.toDouble()
+        val outer = maxOf(inner, config.maxSpawnDistance.toDouble())
+        val gravity = abs(level.shipObjectWorld.aerodynamicUtils.getAtmosphereForDimension(level.dimensionId).third)
+        repeat(16) {
+            val distance = sqrt(inner * inner + level.random.nextDouble() * (outer * outer - inner * inner))
+            val bearing = level.random.nextDouble() * 2.0 * PI
+            val x = player.x + distance * cos(bearing)
+            val z = player.z + distance * sin(bearing)
+            val blockX = floor(x).toInt()
+            val blockZ = floor(z).toInt()
+            if (!level.hasChunk(blockX shr 4, blockZ shr 4) || !level.worldBorder.isWithinBounds(x, z)) return@repeat
+            val surface = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, blockX, blockZ)
+            if (surface <= level.minBuildHeight) return@repeat
+            val y = maxOf(220, maxOf(surface, player.blockY) + config.spawnAltitudeAbovePlayer)
+                .coerceIn(level.minBuildHeight + 8, level.maxBuildHeight - 8)
+            val height = y - surface - 4.0
+            if (height < 12.0) return@repeat
+            val velocity = entryVelocity(level)
+            val seconds = 2.0 * height / (sqrt(velocity.y * velocity.y + 2.0 * gravity * height) - velocity.y)
+            val position = Vec3(x - velocity.x * seconds, y.toDouble(), z - velocity.z * seconds)
+            if (!level.hasChunkAt(BlockPos.containing(position)) || !level.worldBorder.isWithinBounds(position.x, position.z)) return@repeat
+            queue(level, position, velocity)
+            return
+        }
     }
 
     fun tick(level: ServerLevel) {
-        val pendingShips = pendingMeteorShips[level.dimensionId]
-        if (pendingShips != null) {
-            val iterator = pendingShips.entries.iterator()
-            while (iterator.hasNext()) {
-                val (shipId, pendingMeteor) = iterator.next()
-                val ship = level.shipObjectWorld.loadedShips.getById(shipId) ?: continue
-                ship.isStatic = false
-                if (pendingMeteor.touchedGround) {
-                    markTouchedGround(level, shipId, ship)
+        val state = dimensions.computeIfAbsent(level.dimensionId) { DimensionMeteors() }
+        val data = MeteorShowerData.get(level)
+        state.groundId = level.shipObjectWorld.dimensionToGroundBodyIdImmutable[level.dimensionId]
+        if (!state.restored) {
+            for ((id, tick) in data.shipSpawnTicks.toMap()) {
+                val ship = level.shipObjectWorld.allShips.getById(id)
+                if (ship == null || ship.chunkClaimDimension != level.dimensionId) {
+                    data.forgetShip(id)
+                } else if (tick < 0 && ship.isStatic && id !in state.activeMeteorShipIds) {
+                    deleteMeteor(level, ship)
+                    data.forgetShip(id)
                 } else {
-                    ship.setAttachment(MeteorShipAttachment())
-                    syncState(
-                        level,
-                        shipId,
-                        pendingMeteor.spawnPos.x.toDouble(),
-                        pendingMeteor.spawnPos.y.toDouble(),
-                        pendingMeteor.spawnPos.z.toDouble(),
-                        active = true
-                    )
-                }
-                iterator.remove()
-            }
-            if (pendingShips.isEmpty()) pendingMeteorShips.remove(level.dimensionId, pendingShips)
-        }
-
-        val queue = collisionsByDimension[level.dimensionId]
-        if (queue != null) {
-            while (true) {
-                val event = queue.poll() ?: break
-                val meteorId = when {
-                    level.shipObjectWorld.loadedShips.getById(event.shipIdA)
-                        ?.getAttachment<MeteorShipAttachment>() != null -> event.shipIdA
-                    level.shipObjectWorld.loadedShips.getById(event.shipIdB)
-                        ?.getAttachment<MeteorShipAttachment>() != null -> event.shipIdB
-                    pendingShips?.containsKey(event.shipIdA) == true -> event.shipIdA
-                    pendingShips?.containsKey(event.shipIdB) == true -> event.shipIdB
-                    else -> continue
-                }
-                val otherId = if (meteorId == event.shipIdA) event.shipIdB else event.shipIdA
-                val otherShip = level.shipObjectWorld.loadedShips.getById(otherId)
-                val groundId = level.shipObjectWorld.dimensionToGroundBodyIdImmutable[level.dimensionId]
-                val touchesGround = otherId == groundId || otherShip == null || otherShip.isStatic
-                if (!touchesGround) continue
-
-                val meteorShip = level.shipObjectWorld.loadedShips.getById(meteorId)
-                if (meteorShip == null) {
-                    val pendingMeteor = pendingShips?.get(meteorId)
-                    if (pendingMeteor != null) {
-                        pendingMeteor.touchedGround = true
-                    } else {
-                        queueGroundContact(level, meteorId)
-                    }
-                    continue
-                }
-
-                val attachment = meteorShip.getAttachment<MeteorShipAttachment>()
-                if (attachment == null) {
-                    queueGroundContact(level, meteorId)
-                } else if (!attachment.touchedGround) {
-                    markTouchedGround(level, meteorId, meteorShip)
+                    state.flights.putIfAbsent(id, Flight(tick, ship.transform.positionInWorld.toMinecraft(), ship.velocity.length()))
                 }
             }
+            state.restored = true
         }
-
-        val groundContacts = pendingGroundContacts[level.dimensionId]
-        if (groundContacts != null) {
-            val contacts = groundContacts.entries.iterator()
-            while (contacts.hasNext()) {
-                val contact = contacts.next()
-                val ship = level.shipObjectWorld.loadedShips.getById(contact.key)
-                val attachment = ship?.getAttachment<MeteorShipAttachment>()
-                if (attachment != null) {
-                    if (!attachment.touchedGround) {
-                        markTouchedGround(level, contact.key, ship)
-                    } else if (ship != null) {
-                        disassembleMeteor(level, ship)
-                    }
-                    contacts.remove()
-                }
-            }
-            if (groundContacts.isEmpty()) pendingGroundContacts.remove(level.dimensionId, groundContacts)
-        }
-
         if (level.gameTime % 20L == 0L) {
             for (ship in level.shipObjectWorld.loadedShips) {
-                val attachment = ship.getAttachment<MeteorShipAttachment>() ?: continue
-                if (attachment.touchedGround) {
-                    disassembleMeteor(level, ship)
+                if (ship.chunkClaimDimension == level.dimensionId && ship.id !in state.activeMeteorShipIds) onShipLoad(ship)
+            }
+        }
+        tickFlights(level, state, data)
+        tickBuilds(level, state, data)
+        data.tick(level)
+        if (level.gameTime % 100L == 0L) level.players().forEach(data::sync)
+    }
+
+    private fun tickBuilds(level: ServerLevel, state: DimensionMeteors, data: MeteorShowerData) {
+        val iterator = state.incoming.iterator()
+        while (iterator.hasNext()) {
+            val request = iterator.next()
+            try {
+                if (level.gameTime - request.queuedAt >= BUILD_TIMEOUT) {
+                    ClockworkMod.LOGGER.warn("Timed out assembling a meteor at {}", request.position)
+                } else {
+                    if (!request.plan.isDone) continue
+                    val build = request.build ?: beginBuild(level, request, data)
+                    if (!build.place(level, config.blocksPerTick.coerceAtLeast(1))) continue
+                    val ship = level.shipObjectWorld.loadedShips.getById(build.id) ?: continue
+                    if (ship.inertiaData.mass <= 0.0) continue
+                    setEntryKinematics(level, ship, request)
+                    ship.setAttachment(MeteorShipAttachment(spawnedAtTick = level.gameTime, radius = build.meteor.approxRadius))
+                    state.flights[ship.id] = Flight(level.gameTime, request.position, request.velocity.length())
+                    data.rememberShip(ship.id, level.gameTime)
+                    ship.isStatic = false
+                    syncState(level, ship.id, request.position, true)
+                    iterator.remove()
                     continue
                 }
-                syncState(
-                    level,
-                    ship.id,
-                    ship.transform.positionInWorld.x(),
-                    ship.transform.positionInWorld.y(),
-                    ship.transform.positionInWorld.z(),
-                    active = !attachment.touchedGround
-                )
+            } catch (e: Exception) {
+                ClockworkMod.LOGGER.error("Failed to assemble a meteor at {}", request.position, e)
             }
+            request.plan.cancel(false)
+            request.build?.let { build ->
+                level.shipObjectWorld.allShips.getById(build.id)?.let { deleteMeteor(level, it) }
+                state.flights.remove(build.id)
+                data.forgetShip(build.id)
+            }
+            iterator.remove()
         }
     }
 
-    @OptIn(GameTickOnly::class)
-    fun assembleMeteor(level: ServerLevel, at: Vector3i) {
-        val ship = level.shipObjectWorld.createNewShipAtBlock(at, false, 1.0, level.dimensionId)
-        val center = BlockPos(
-            Vec3i(
-                ship.kinematics.positionInModel.toMinecraft().x.toInt(),
-                ship.kinematics.positionInModel.toMinecraft().y.toInt(),
-                ship.kinematics.positionInModel.toMinecraft().z.toInt()
-            )
-        )
+    private fun beginBuild(level: ServerLevel, request: IncomingMeteor, data: MeteorShowerData): MeteorBuild {
+        val meteor = request.plan.join()
+        val at = BlockPos.containing(request.position)
+        val ship = level.shipObjectWorld.createNewShipAtBlock(Vector3i(at.x, at.y, at.z), false, 1.0, level.dimensionId)
         ship.isStatic = true
-        MeteorGenerator.generate(level, center,
-            Mth.randomBetween(level.random, 0.035f, 0.045f).toDouble(),
-            Mth.randomBetweenInclusive(level.random, 6, 8),
-            Mth.randomBetweenInclusive(level.random, 2, 5))
+        val center = ship.chunkClaim.getCenterBlockCoordinates(level.yRange, Vector3i())
+        val build = MeteorBuild(ship.id, center, meteor)
+        request.build = build
+        data.rememberShip(ship.id, -1L)
+        center.y = center.y.coerceIn(level.minBuildHeight - meteor.min.y, level.maxBuildHeight - 1 - meteor.max.y)
+        ship.unsafeSetTransform(vsCore.newBodyTransform(request.position.toJOML(), Quaterniond(),
+            Vector3d(1.0), Vector3d(center).add(0.5, 0.5, 0.5)))
+        return build
+    }
 
-        val loadedShip = level.shipObjectWorld.loadedShips.getById(ship.id)
-        if (loadedShip != null) {
-            loadedShip.isStatic = false
-            loadedShip.setAttachment(MeteorShipAttachment())
-            val position = ship.transform.positionInWorld
-            syncState(level, ship.id, position.x(), position.y(), position.z(), active = true)
-        } else {
-            pendingMeteorShips.computeIfAbsent(level.dimensionId) { ConcurrentHashMap() }[ship.id] =
-                PendingMeteor(BlockPos(at.x, at.y, at.z))
+    private fun setEntryKinematics(level: ServerLevel, ship: LoadedServerShip, request: IncomingMeteor) {
+        val position = request.position.toJOML()
+        val velocity = request.velocity.toJOML()
+        val rotation = Quaterniond()
+        val tumble = Vector3d(level.random.nextDouble() - 0.5, level.random.nextDouble() - 0.5, level.random.nextDouble() - 0.5)
+        val center = Vector3d(ship.inertiaData.centerOfMass)
+        val transform = vsCore.newBodyTransform(position, rotation, Vector3d(1.0), center)
+        (ship as VsiServerShip).unsafeSetKinematics(vsCore.newBodyKinematics(velocity, tumble, transform))
+        // Advance the teleport ID so an older physics frame cannot put the meteor back at rest.
+        val entry = vsCore.newShipTeleportData(position, rotation, velocity, tumble, newPosInShip = center)
+        level.shipObjectWorld.teleportShip(ship, object : ShipTeleportData by entry {
+            override val shouldTeleportJointedShips = false
+        })
+    }
+
+    private fun tickFlights(level: ServerLevel, state: DimensionMeteors, data: MeteorShowerData) {
+        for ((id, flight) in state.flights) {
+            if (tickFlight(level, id, flight, data)) continue
+            syncState(level, id, flight.position, false)
+            state.flights.remove(id)
+            data.forgetShip(id)
         }
     }
 
-    private fun syncState(level: ServerLevel, shipId: Long, x: Double, y: Double, z: Double, active: Boolean) {
-        ClockworkPackets.sendToNear(
-            level,
-            BlockPos.containing(x, y, z),
-            256,
-            MeteorShipSyncPacket(shipId, active)
-        )
+    private fun tickFlight(level: ServerLevel, id: Long, flight: Flight, data: MeteorShowerData): Boolean {
+        val loaded = level.shipObjectWorld.loadedShips.getById(id)
+        val ship = loaded ?: level.shipObjectWorld.allShips.getById(id) ?: return false
+        if (ship.chunkClaimDimension != level.dimensionId) return false
+        flight.position = ship.transform.positionInWorld.toMinecraft()
+        val attachment = loaded?.getAttachment<MeteorShipAttachment>()
+        if (loaded != null && attachment == null) return false
+        if (flight.spawnedAtTick < 0) {
+            flight.spawnedAtTick = data.shipSpawnTicks[id]?.takeIf { it >= 0 } ?: level.gameTime
+        }
+        if (attachment != null && attachment.spawnedAtTick < 0) attachment.spawnedAtTick = flight.spawnedAtTick
+        if (data.shipSpawnTicks[id] != flight.spawnedAtTick) data.rememberShip(id, flight.spawnedAtTick)
+        val impact = flight.impact
+        if (loaded != null && attachment != null && (impact != null || attachment.touchedGround)) {
+            finishImpact(level, loaded, attachment, impact)
+            return false
+        }
+        if (flight.position.y < level.minBuildHeight - 64 || level.gameTime - flight.spawnedAtTick >= config.meteorLifetimeTicks) {
+            deleteMeteor(level, ship)
+            return false
+        }
+        if (loaded != null && level.gameTime % 20L == 0L) syncState(level, id, flight.position, true)
+        return true
     }
 
-    private fun queueGroundContact(level: ServerLevel, shipId: Long) {
-        pendingGroundContacts.computeIfAbsent(level.dimensionId) { ConcurrentHashMap() }[shipId] = true
+    private fun syncState(level: ServerLevel, id: Long, position: Vec3, active: Boolean) {
+        ClockworkPackets.sendToNear(level, BlockPos.containing(position), SYNC_RANGE, MeteorShipSyncPacket(id, active))
     }
 
-    @OptIn(GameTickOnly::class)
-    private fun markTouchedGround(
-        level: ServerLevel,
-        shipId: Long,
-        ship: LoadedServerShip
-    ) {
-        ship.setAttachment(MeteorShipAttachment(touchedGround = true))
+    private fun deleteMeteor(level: ServerLevel, ship: ServerShip) {
+        val target = level.shipObjectWorld.loadedShips.getById(ship.id) ?: ship
+        ShipAssembler.deleteShip(level, target, deleteBlocks = target.shipAABB != null, dropBlocks = false)
+    }
+
+    fun clear() {
+        for (state in dimensions.values) {
+            state.incoming.forEach { it.plan.cancel(false) }
+        }
+        dimensions.clear()
+    }
+
+    private fun finishImpact(level: ServerLevel, ship: LoadedServerShip, attachment: MeteorShipAttachment, impact: Impact?) {
         val bounds = ship.worldAABB
-        val impactX = bounds.center(Vector3d()).x
-        val impactY = bounds.minY() + 0.5
-        val impactZ = bounds.center(Vector3d()).z
-        playImpactEffect(level, ship, impactX, impactY, impactZ)
-        val position = ship.transform.positionInWorld
-        syncState(level, shipId, position.x(), position.y(), position.z(), active = false)
-        disassembleMeteor(level, ship)
-    }
-
-    @OptIn(GameTickOnly::class)
-    private fun playImpactEffect(level: ServerLevel, ship: LoadedServerShip, x: Double, y: Double, z: Double) {
-        ClockworkSounds.METEOR_IMPACT.play(level, null, x, y, z, 4f, 1f)
-        level.sendParticles(ParticleTypes.DRAGON_BREATH, x, y, z, 10, 0.0, 1.0, 0.0, 1.0)
-
-        val extents = ship.worldAABB.extent(Vector3d())
-        val spreadX = extents.x.coerceIn(1.5, 5.0)
-        val spreadZ = extents.z.coerceIn(1.5, 5.0)
-        level.sendParticles(ParticleTypes.LARGE_SMOKE, x, y, z, 180, spreadX, 1.0, spreadZ, 0.6)
-        level.sendParticles(ParticleTypes.FLAME, x, y, z, 120, spreadX * 0.7, 0.6, spreadZ * 0.7, 1.2)
-        level.sendParticles(
-            BlockParticleOption(ParticleTypes.BLOCK, ClockworkBlocks.COBBLED_NYX.defaultState),
-            x, y, z, 48, spreadX, 1.2, spreadZ, 0.2
-        )
-        level.sendParticles(
-            BlockParticleOption(ParticleTypes.BLOCK, ClockworkBlocks.CHARGED_NYX.defaultState),
-            x, y, z, 12, spreadX * 0.8, 1.0, spreadZ * 0.8, 0.16
-        )
-    }
-
-    @OptIn(GameTickOnly::class)
-    private fun disassembleMeteor(level: ServerLevel, ship: LoadedServerShip) {
-        val bounds = ship.shipAABB
-        if (bounds == null) {
-            ClockworkMod.LOGGER.warn("Meteor ship {} touched the ground without block bounds; removing the empty ship", ship.id)
-            if (ShipAssembler.deleteShip(level, ship, deleteBlocks = false, dropBlocks = false) == 0) {
-                ClockworkMod.LOGGER.error("Failed to remove empty meteor ship {} after ground contact", ship.id)
-            }
-            return
+        val center = impact?.position ?: Vec3((bounds.minX() + bounds.maxX()) * 0.5, bounds.minY(),
+            (bounds.minZ() + bounds.maxZ()) * 0.5)
+        val radius = attachment.radius.takeIf { it > 0.0 } ?:
+            (maxOf(bounds.maxX() - bounds.minX(), bounds.maxZ() - bounds.minZ()) * 0.5).coerceAtLeast(1.0)
+        val craterRadius = (radius * config.craterRadiusMultiplier).coerceIn(3.5, 13.0)
+        val freshImpact = impact?.takeUnless { attachment.touchedGround }
+        attachment.touchedGround = true
+        if (freshImpact != null) {
+            if (config.enableCraters) carveCrater(level, center, craterRadius)
+            damageNearby(level, center, craterRadius * 1.4)
+            ClockworkSounds.METEOR_IMPACT.play(level, null, center.x, center.y, center.z, 4f, 0.85f + level.random.nextFloat() * 0.2f)
+            ClockworkPackets.sendToNear(level, BlockPos.containing(center), SYNC_RANGE,
+                MeteorImpactPacket(center.x, center.y, center.z, radius.toFloat(), freshImpact.speed.toFloat()))
         }
+        val landed = try {
+            disassembleMeteor(level, ship, center)
+        } catch (e: Exception) {
+            ClockworkMod.LOGGER.error("Failed to settle meteor ship {} at {}", ship.id, center, e)
+            false
+        }
+        if (!landed) {
+            ship.removeAttachment(MeteorShipAttachment::class.java)
+            ClockworkMod.LOGGER.debug("Meteor {} could not settle into terrain at {}", ship.id, center)
+        }
+        if (freshImpact != null && config.enableCraters) scatterImpactBlocks(level, center, craterRadius)
+    }
 
+    private fun isProtected(level: ServerLevel, pos: BlockPos, state: BlockState): Boolean =
+        state.getDestroySpeed(level, pos) < 0f || state.block.explosionResistance >= 600f ||
+            state.hasBlockEntity() || level.getBlockEntity(pos) != null
+
+    private fun surfaceNear(level: ServerLevel, x: Int, z: Int, nearY: Int, pos: BlockPos.MutableBlockPos): Int? {
+        if (!level.hasChunk(x shr 4, z shr 4) || !level.worldBorder.isWithinBounds(x + 0.5, z + 0.5)) return null
+        val low = maxOf(nearY - 7, level.minBuildHeight)
+        val top = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1
+        val high = minOf(top, nearY + 5, level.maxBuildHeight - 1)
+        if (high < low) return null
+        var aboveSolid = level.getBlockState(pos.set(x, high + 1, z)).blocksMotion()
+        var nearest: Int? = null
+        for (y in high downTo low) {
+            val solid = level.getBlockState(pos.set(x, y, z)).blocksMotion()
+            if (solid && !aboveSolid && (nearest == null || abs(y - nearY) < abs(nearest - nearY))) {
+                nearest = y
+                if (y <= nearY) break
+            }
+            aboveSolid = solid
+        }
+        return nearest
+    }
+
+    private fun carveCrater(level: ServerLevel, center: Vec3, radius: Double) {
+        val nearY = floor(center.y - 0.01).toInt()
+        val maxDepth = config.craterMaxDepth.coerceIn(1, 5)
+        val noise = PerlinNoise.create(SingleThreadedRandomSource(level.random.nextLong()), -1, 1.0, 0.7)
+        val pos = BlockPos.MutableBlockPos()
+        val flags = Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE
+        for (x in floor(center.x - radius).toInt()..ceil(center.x + radius).toInt()) {
+            for (z in floor(center.z - radius).toInt()..ceil(center.z + radius).toInt()) {
+                val dx = x + 0.5 - center.x
+                val dz = z + 0.5 - center.z
+                val rim = radius * (0.96 + 0.08 * noise.getValue(dx * 0.43, 0.0, dz * 0.43).coerceIn(-0.5, 0.5))
+                val falloff = 1.0 - (dx * dx + dz * dz) / (rim * rim)
+                if (falloff <= 0.0) continue
+                val depth = ceil(maxDepth * falloff).toInt().coerceIn(0, maxDepth)
+                val surface = surfaceNear(level, x, z, nearY, pos) ?: continue
+                var y = surface
+                while (y > surface - depth && y >= level.minBuildHeight) {
+                    pos.set(x, y, z)
+                    val state = level.getBlockState(pos)
+                    if (state.isAir || isProtected(level, pos, state)) break
+                    if (!level.setBlock(pos.immutable(), Blocks.AIR.defaultBlockState(), flags)) break
+                    y--
+                }
+                if (y < surface && y >= level.minBuildHeight && level.random.nextDouble() < 0.15 + 0.55 * falloff) {
+                    decorateSurface(level, pos.set(x, y, z))
+                }
+            }
+        }
+    }
+
+    private fun decorateSurface(level: ServerLevel, pos: BlockPos) {
+        val floor = level.getBlockState(pos)
+        if (!floor.isSolidRender(level, pos) || isProtected(level, pos, floor)) return
+        val state = if (level.random.nextFloat() < 0.22f) ClockworkBlocks.CHARGED_NYX.defaultState
+            else ClockworkBlocks.COBBLED_NYX.defaultState
+        level.setBlock(pos.immutable(), state, Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE)
+    }
+
+    private fun scatterImpactBlocks(level: ServerLevel, center: Vec3, radius: Double) {
+        val nearY = floor(center.y - 0.01).toInt()
+        val pos = BlockPos.MutableBlockPos()
+        repeat(ceil(radius * 3.0).toInt()) {
+            val angle = level.random.nextDouble() * 2.0 * PI
+            val distance = radius * (0.96 + level.random.nextDouble() * 0.36)
+            val x = floor(center.x + cos(angle) * distance).toInt()
+            val z = floor(center.z + sin(angle) * distance).toInt()
+            val y = surfaceNear(level, x, z, nearY, pos) ?: return@repeat
+            decorateSurface(level, pos.set(x, y, z))
+        }
+    }
+
+    private fun damageNearby(level: ServerLevel, center: Vec3, radius: Double) {
+        val area = AABB(center, center).inflate(radius)
+        val damage = level.damageSources().explosion(null, null)
+        for (entity in level.getEntitiesOfClass(LivingEntity::class.java, area)) {
+            if (entity.isSpectator) continue
+            val offset = entity.boundingBox.center.subtract(center)
+            val falloff = 1.0 - offset.length() / radius
+            if (falloff <= 0.0) continue
+            entity.hurt(damage, (6.0 * falloff).toFloat())
+            val push = offset.normalize().scale(0.8 * falloff)
+            entity.push(push.x, push.y.coerceAtLeast(0.0) + 0.18 * falloff, push.z)
+            entity.hurtMarked = true
+        }
+    }
+
+    private fun disassembleMeteor(level: ServerLevel, ship: LoadedServerShip, center: Vec3): Boolean {
         val blocks = mutableSetOf<BlockPos>()
-        bounds.forEach { x, y, z ->
-            val pos = BlockPos(x, y, z)
-            if (!level.getBlockState(pos).isAir) blocks.add(pos)
+        val pos = BlockPos.MutableBlockPos()
+        ship.shipAABB?.forEach { x, y, z ->
+            pos.set(x, y, z)
+            if (!level.getBlockState(pos).isAir) blocks.add(pos.immutable())
         }
-        if (blocks.isEmpty()) {
-            ClockworkMod.LOGGER.warn("Meteor ship {} touched the ground without any blocks; removing the empty ship", ship.id)
-            if (ShipAssembler.deleteShip(level, ship, deleteBlocks = false, dropBlocks = false) == 0) {
-                ClockworkMod.LOGGER.error("Failed to remove empty meteor ship {} after ground contact", ship.id)
-            }
-            return
+        if (blocks.isNotEmpty()) {
+            val (min, max) = ShipAssembler.findMinAndMax(blocks)
+            val destination = landingCenter(level, blocks, min, max, center) ?: return false
+            if (blocks.any { !ShipAssembler.isValidShipBlock(level.getBlockState(it)) }) return false
+            if (!ShipAssembler.moveBlocksFromTo(level, blocks, ship, null, min, max, destination).wasSuccessful) return false
         }
-
-        val (min, max) = ShipAssembler.findMinAndMax(blocks)
-        val localCenter = Vector3d(
-            (min.x + max.x + 1.0) / 2.0,
-            (min.y + max.y + 1.0) / 2.0,
-            (min.z + max.z + 1.0) / 2.0
-        )
-        val impactCenter = ship.transform.shipToWorld.transformPosition(localCenter, Vector3d())
-        val worldExtents = ship.worldAABB.extent(Vector3d())
-        val worldHalfHeight = worldExtents.y
-        val meteorRadius = maxOf(worldExtents.x, worldExtents.z)
-        val worldCenter = Vector3d(impactCenter).also { it.y -= worldHalfHeight }
-        val destinationCenter = Vector3i(worldCenter, RoundingMode.FLOOR)
-        val moveResult = ShipAssembler.moveBlocksFromTo(
-            level,
-            blocks,
-            ship,
-            null,
-            min,
-            max,
-            destinationCenter
-        )
-
-        if (!moveResult.wasSuccessful) {
-            ClockworkMod.LOGGER.error("Failed to disassemble meteor ship {} after ground contact", ship.id)
-            return
-        }
-
-        if (ShipAssembler.deleteShip(level, ship, deleteBlocks = false, dropBlocks = false) == 0) {
-            ClockworkMod.LOGGER.error("Moved blocks from meteor ship {}, but failed to remove the ship", ship.id)
-            return
-        }
-
-        scatterImpactBlocks(level, impactCenter, meteorRadius)
+        return ShipAssembler.deleteShip(level, ship, deleteBlocks = false, dropBlocks = false) != 0
     }
 
-    private fun scatterImpactBlocks(level: ServerLevel, impactCenter: Vector3d, meteorRadius: Double) {
-        val scatterRadius = (meteorRadius * 2.0).coerceIn(4.0, 32.0)
-        val attempts = (PI * scatterRadius * scatterRadius * 0.16).toInt().coerceIn(40, 256)
-        val placedPositions = HashSet<BlockPos>()
-        var placedCount = 0
-        val centerX = floor(impactCenter.x).toInt()
-        val centerZ = floor(impactCenter.z).toInt()
-
-        repeat(attempts) {
-            val angle = level.random.nextDouble() * (2.0 * PI)
-            val distance = sqrt(level.random.nextDouble()) * scatterRadius
-            val distanceRatio = distance / scatterRadius
-            val placementChance = 0.9 * (1.0 - distanceRatio).pow(1.5)
-            if (level.random.nextDouble() > placementChance) return@repeat
-
-            val x = centerX + (cos(angle) * distance).roundToInt()
-            val z = centerZ + (sin(angle) * distance).roundToInt()
-            val surfaceY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1
-            val pos = BlockPos(x, surfaceY, z)
-            if (!placedPositions.add(pos)) return@repeat
-
-            val existingState = level.getBlockState(pos)
-            if (!existingState.isSolidRender(level, pos) || existingState.block == Blocks.BEDROCK) {
-                return@repeat
-            }
-
-            val debrisState = if (placedCount == 0 || (placedCount > 1 && level.random.nextFloat() < 0.35f)) {
-                ClockworkBlocks.CHARGED_NYX.defaultState
-            } else {
-                ClockworkBlocks.COBBLED_NYX.defaultState
-            }
-            if (level.setBlock(pos, debrisState, 3)) placedCount++
+    private fun landingCenter(level: ServerLevel, blocks: Set<BlockPos>, min: BlockPos, max: BlockPos, impact: Vec3): Vector3i? {
+        val width = max.x - min.x + 1
+        val height = max.y - min.y + 1
+        val depth = max.z - min.z + 1
+        val centerX = floor(impact.x).toInt()
+        val centerZ = floor(impact.z).toInt()
+        val cornerX = centerX - width / 2
+        val cornerZ = centerZ - depth / 2
+        val pos = BlockPos.MutableBlockPos()
+        val nearY = floor(impact.y - 0.01).toInt()
+        var surfaceSum = 0
+        var surfaceSamples = 0
+        for (dx in -1..1) for (dz in -1..1) {
+            val surface = surfaceNear(level, centerX + dx, centerZ + dz, nearY, pos) ?: continue
+            surfaceSum += surface
+            surfaceSamples++
         }
+        val minBottom = level.minBuildHeight + 5
+        val maxBottom = level.maxBuildHeight - 2 - (height - 1)
+        if (surfaceSamples == 0 || minBottom > maxBottom) return null
+        val targetBase = (surfaceSum / surfaceSamples).coerceIn(minBottom, maxBottom)
+        for (base in targetBase..minOf(targetBase + height, maxBottom)) {
+            var blocked = false
+            for (block in blocks) {
+                val x = block.x - min.x
+                val y = block.y - min.y
+                val z = block.z - min.z
+                pos.set(cornerX + x, base + y, cornerZ + z)
+                if (!level.worldBorder.isWithinBounds(pos) || !level.hasChunkAt(pos)) return null
+                val state = level.getBlockState(pos)
+                if (!state.isAir && isProtected(level, pos, state)) {
+                    blocked = true
+                    break
+                }
+            }
+            if (!blocked) return Vector3i(centerX, base + height / 2, centerZ)
+        }
+        return null
     }
 }

@@ -14,5 +14,9 @@ void main() {
         discard;
     }
 
-    fragColor = vec4(vec3(0.9, 0.72, 1.1), texel.a * vertexColor.a * 0.12 * ColorModulator.a);
+    float luminance = dot(texel.rgb, vec3(0.21, 0.72, 0.07));
+    float heat = smoothstep(0.045, 0.32, luminance);
+    vec3 glow = mix(vec3(0.63, 0.15, 0.93), vec3(1.0, 0.91, 1.0), heat);
+    float alpha = texel.a * vertexColor.a * mix(0.21, 0.74, heat);
+    fragColor = vec4(glow * vertexColor.rgb * ColorModulator.rgb, alpha * ColorModulator.a);
 }

@@ -8,8 +8,9 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import net.createmod.catnip.animation.AnimationTickHolder;
 import net.createmod.catnip.render.DefaultSuperRenderTypeBuffer;
 import net.createmod.catnip.render.SuperRenderTypeBuffer;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.InputEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
@@ -21,6 +22,7 @@ import org.valkyrienskies.clockwork.client.render.airpocket.AirpocketRenderer;
 import org.valkyrienskies.clockwork.client.render.debug.KelvinEdgeRenderer;
 import org.valkyrienskies.clockwork.content.curiosities.meteor.MeteorRenderer;
 import org.valkyrienskies.clockwork.util.arc.LightningRenderer;
+import org.valkyrienskies.core.api.ships.ClientShip;
 import org.valkyrienskies.core.api.world.ClientShipWorld;
 import org.valkyrienskies.mod.api.ValkyrienSkies;
 
@@ -31,11 +33,20 @@ public class ClockworkClientEvents {
     @SubscribeEvent
     public static void onRenderWorld(RenderLevelStageEvent event) {
         if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
-            AirpocketRenderer.render(Minecraft.getInstance().level, event.getPoseStack(), Minecraft.getInstance().gameRenderer.getMainCamera());
-            ClientShipWorld shipWorld = ValkyrienSkies.getShipWorld(Minecraft.getInstance());
-            shipWorld.getLoadedShips().forEach ( ship -> {
-                MeteorRenderer.INSTANCE.onShipRender(ship, event.getPoseStack(), event.getCamera(), Minecraft.getInstance().renderBuffers().bufferSource(), AnimationTickHolder.getPartialTicks());
-            });
+            Minecraft client = Minecraft.getInstance();
+            if (client.level == null) return;
+            PoseStack ms = event.getPoseStack();
+            Camera camera = event.getCamera();
+            float partialTicks = event.getPartialTick();
+            MultiBufferSource.BufferSource buffers = client.renderBuffers().bufferSource();
+            AirpocketRenderer.render(client.level, ms, camera);
+            ClientShipWorld shipWorld = ValkyrienSkies.getShipWorld(client);
+            if (shipWorld != null) {
+                for (ClientShip ship : shipWorld.getLoadedShips()) {
+                    MeteorRenderer.INSTANCE.onShipRender(ship, ms, camera, buffers, partialTicks);
+                }
+            }
+            MeteorRenderer.INSTANCE.renderWorldEffects(ms, camera, buffers, partialTicks);
         }
 
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
@@ -61,11 +72,11 @@ public class ClockworkClientEvents {
 
     @SubscribeEvent
     public static void onTick(TickEvent.ClientTickEvent event) {
-        if (!isGameActive()) {
+        if (event.phase == TickEvent.Phase.START) {
+            MeteorRenderer.INSTANCE.resetForLevel(Minecraft.getInstance().level);
             return;
         }
-
-        if (event.phase == TickEvent.Phase.START) {
+        if (!isGameActive()) {
             return;
         }
 

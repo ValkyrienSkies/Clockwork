@@ -11,5 +11,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 )
 @JsonIgnoreProperties(ignoreUnknown = true)
 class MeteorShipAttachment(
-    var touchedGround: Boolean = false
+    var touchedGround: Boolean = false,
+    var spawnedAtTick: Long = -1L,
+    var radius: Double = 0.0
 )
