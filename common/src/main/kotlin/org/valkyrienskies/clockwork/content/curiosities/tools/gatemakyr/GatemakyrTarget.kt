@@ -5,6 +5,7 @@ import net.minecraft.core.Direction
 import net.minecraft.network.FriendlyByteBuf
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.ClipContext
+import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
@@ -104,8 +105,10 @@ data class GatemakyrTarget(val position: Vec3, val face: Direction, val shipId: 
 
         private fun supported(level: Level, block: BlockPos, face: Direction): Boolean {
             val front = block.relative(face)
-            return level.hasChunkAt(block) && level.hasChunkAt(front) && level.getBlockState(block).isFaceSturdy(level, block, face) &&
-                level.getBlockState(front).getCollisionShape(level, front).isEmpty
+            if (!level.hasChunkAt(block) || !level.hasChunkAt(front)) return false
+            val frontState = level.getBlockState(front)
+            return level.getBlockState(block).isFaceSturdy(level, block, face) &&
+                !frontState.`is`(Blocks.SNOW) && frontState.getCollisionShape(level, front).isEmpty
         }
 
         fun read(buffer: FriendlyByteBuf) = GatemakyrTarget(Vec3(buffer.readDouble(), buffer.readDouble(), buffer.readDouble()),
