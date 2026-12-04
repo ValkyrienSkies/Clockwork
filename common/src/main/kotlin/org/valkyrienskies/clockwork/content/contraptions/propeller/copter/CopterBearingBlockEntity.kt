@@ -13,6 +13,7 @@ import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.phys.Vec3
 import org.joml.Quaterniond
+import org.joml.Quaterniondc
 import org.joml.Quaternionf
 import org.joml.Vector3d
 import org.joml.Vector3dc
@@ -62,6 +63,7 @@ class CopterBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: B
 
     @Volatile
     var tiltQuaternion: Quaternionf = Quaternionf(0f, 0f, 0f, 1f)
+    private val sampleTilt = Quaterniond()
     @Volatile
     var targetTiltQuaternion: Quaternionf = Quaternionf(0f, 0f, 0f, 1f)
 
@@ -367,11 +369,8 @@ class CopterBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: B
         }
         return if (convertToDirection(inputSpeed, facing) > 0f) 1f else -1f
     }
+    override fun currentTiltQuaternion(): Quaterniondc = sampleTilt.set(tiltQuaternion).normalize()
 
-
-
-    override fun newUpdateData(): PropUpdateData {
-        return PropUpdateData(currentOmega, angle, isInverted(), active, ArrayList(blades), tiltVector.toJOML(), Quaterniond(tiltQuaternion), lastStressApplied)
-    }
+    override fun newUpdateData(): PropUpdateData = newUpdateData(tiltVector.toJOML(), Quaterniond(tiltQuaternion))
 
 }

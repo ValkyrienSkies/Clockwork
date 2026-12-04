@@ -19,6 +19,7 @@ internal object PropellerTransform {
         ))
 
     /** Displacement of the contraption hub from its untilted anchor, independent of rotor phase. */
-    fun hubDisplacement(baseAxis: Vector3dc, tilt: Quaterniondc): Vector3d =
-        tilt.transform(baseAxis, Vector3d()).sub(baseAxis).mul(COPTER_PIVOT_DISTANCE)
+    @JvmOverloads
+    fun hubDisplacement(baseAxis: Vector3dc, tilt: Quaterniondc, dest: Vector3d = Vector3d()): Vector3d =
+        tilt.transform(baseAxis, dest).sub(baseAxis).mul(COPTER_PIVOT_DISTANCE)
 }

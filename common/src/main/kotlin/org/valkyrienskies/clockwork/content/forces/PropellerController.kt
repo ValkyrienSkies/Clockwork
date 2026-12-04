@@ -20,6 +20,16 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.collections.HashMap
 import kotlin.math.*
 
+private const val SEA_LEVEL_AIR_DENSITY = 1.225
+
+private fun effectiveDensity(airDensity: Double, submersion: Double, underwaterForceMultiplier: Double): Double {
+    if (submersion <= 0.0) return airDensity
+    val scaledDensity = SEA_LEVEL_AIR_DENSITY * underwaterForceMultiplier
+    val waterDensity = if (scaledDensity.isFinite() && scaledDensity >= 0.0) scaledDensity else 0.0
+    if (submersion == 1.0) return waterDensity
+    return airDensity * (1.0 - submersion) + waterDensity * submersion
+}
+
 @JsonAutoDetect(fieldVisibility = JsonAutoDetect.Visibility.ANY)
 class PropellerController(
     override val appliers: HashMap<Int, PropData> = HashMap(),
@@ -82,19 +92,30 @@ class PropellerController(
         transform: ShipTransform, prop: PropData, velocity: Vector3dc, angularVelocity: Vector3dc,
         ship: PhysShip, level: PhysLevel
     ): PropellerAerodynamics.PreparedRotor {
+        val submersion = if (prop.submersion.isFinite()) prop.submersion.coerceIn(0.0, 1.0) else 0.0
+        val airWind = (ship as VsiPhysShip).dragController?.getWindVector() ?: Vector3d()
+        val waterFlow = prop.waterFlow?.takeIf { it.isFinite }
+        val ambientVelocity = when (submersion) {
+            0.0 -> airWind
+            1.0 -> waterFlow ?: Vector3d()
+            else -> {
+                val blended = airWind.mul(1.0 - submersion, Vector3d())
+                if (waterFlow != null) blended.fma(submersion, waterFlow) else blended
+            }
+        }
+        val config = ClockworkConfig.SERVER.propeller
         val flow = PropellerAerodynamics.Flow(
-            transform.shipToWorld, ship.centerOfMass, velocity, angularVelocity,
-            (ship as VsiPhysShip).dragController?.getWindVector() ?: Vector3d()
-        ) { y -> level.aerodynamicUtils.getAirDensityForY(y, dimensionId) }
+            transform.shipToWorld, ship.centerOfMass, velocity, angularVelocity, ambientVelocity
+        ) { y ->
+            effectiveDensity(level.aerodynamicUtils.getAirDensityForY(y, dimensionId), submersion, config.underwaterForceMultiplier)
+        }
         val estimatedAngle = (prop.bearingAngle + prop.bearingSpeed / 3.0 * ticksSinceLastUpdate) % 360.0
         // `brass` selects sail aerodynamics; item blades on a brass bearing still use the blade model.
         // The gameplay boost applies to both sail and blade-controller rotors.
-        val forceMultiplier = ClockworkConfig.SERVER.propeller.forceMulPerSailInPropeller *
-            ClockworkConfig.SERVER.propeller.sailPropellerForceMultiplier
+        val forceMultiplier = config.forceMulPerSailInPropeller * config.sailPropellerForceMultiplier
         return PropellerAerodynamics.prepare(
             prop, flow, estimatedAngle, forceMultiplier,
-            ClockworkConfig.SERVER.propeller.propellerMaxForce, ClockworkConfig.SERVER.propeller.propellerMaxTorque,
-            spinTorqueEnabled = ClockworkConfig.SERVER.propeller.propellerSpinTorqueEnabled
+            config.propellerMaxForce, config.propellerMaxTorque, spinTorqueEnabled = config.propellerSpinTorqueEnabled
         )
     }
 

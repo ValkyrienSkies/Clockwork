@@ -457,6 +457,9 @@ object ClockworkConfig {
         @ConfigEntry(min = 0.0, description = "Additional gameplay strength for all propellers, multiplied by forceMulPerSailInPropeller. Scales aerodynamic force and torque together without changing Create stress cost. 1 restores the unboosted strength; applies to sail and blade-controller propellers alike.")
         var sailPropellerForceMultiplier = 4.0
 
+        @ConfigEntry(min = 0.0, description = "Multiplies sea-level air density (1.225 kg/m^3) for submerged propellers to overcome water drag. 1.0 uses sea-level air density and 0.0 disables underwater force.")
+        var underwaterForceMultiplier = 6.0
+
         @ConfigEntry(description = "Whether a powered propeller applies its shaft reaction torque to the ship. Disable to remove axial reaction from rotor spin and airflow while keeping thrust, hub-offset and non-axial moments, and damping of ship rotation. Stopped rotors retain their full aerodynamic response.")
         var propellerSpinTorqueEnabled = false
 

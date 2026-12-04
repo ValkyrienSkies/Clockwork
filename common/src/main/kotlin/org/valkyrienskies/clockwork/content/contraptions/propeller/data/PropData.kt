@@ -3,7 +3,6 @@ package org.valkyrienskies.clockwork.content.contraptions.propeller.data
 import com.fasterxml.jackson.annotation.JsonAutoDetect
 import org.joml.Quaterniondc
 import org.joml.Vector3dc
-import org.joml.Vector3i
 import org.joml.Vector3ic
 import org.valkyrienskies.clockwork.content.contraptions.propeller.blades.BladeData
 import org.valkyrienskies.clockwork.content.forces.data.ForceApplierData
@@ -23,6 +22,11 @@ class PropData: ForceApplierData<PropUpdateData> {
     var blades: List<BladeData> = listOf()
     var bearingAxisRot: Vector3dc? = null
     var bearingTiltQuat: Quaterniondc? = null
+    var submersion: Double = 0.0
+        set(value) {
+            field = if (value.isFinite()) value.coerceIn(0.0, 1.0) else 0.0
+        }
+    var waterFlow: Vector3dc? = null
 
     /** Sail collective in normal-setting handedness; the solver mirrors it when inverted. */
     var currentBladePitch = Math.toRadians(4.0)
@@ -35,6 +39,8 @@ class PropData: ForceApplierData<PropUpdateData> {
         blades = data.blades
         bearingAxisRot = data.bearingAxisRot
         bearingTiltQuat = data.bearingTiltQuat
+        submersion = data.submersion
+        waterFlow = data.waterFlow
     }
 
     // Default constructor for Jackson, should never be invoked manually
@@ -47,6 +53,7 @@ class PropData: ForceApplierData<PropUpdateData> {
         bearingTiltQuat = null
     }
 
+    @JvmOverloads
     constructor(
         position: Vector3ic?,
         bearingAxis: Vector3dc?,
@@ -56,7 +63,9 @@ class PropData: ForceApplierData<PropUpdateData> {
         inverted: Boolean,
         active: Boolean,
         brass: Boolean,
-        blades: List<BladeData>
+        blades: List<BladeData>,
+        submersion: Double = 0.0,
+        waterFlow: Vector3dc? = null
     ) {
         this.position = position
         this.bearingAxis = bearingAxis
@@ -67,5 +76,7 @@ class PropData: ForceApplierData<PropUpdateData> {
         this.active = active
         this.brass = brass
         this.blades = blades
+        this.submersion = submersion
+        this.waterFlow = waterFlow
     }
 }
