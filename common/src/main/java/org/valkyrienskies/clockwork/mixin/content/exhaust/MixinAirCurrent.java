@@ -29,7 +29,7 @@ public class MixinAirCurrent implements MixinAirCurrentDuck {
 
     @ModifyVariable(method = "rebuild", at = @At("STORE"), name = "type")
     private FanProcessingType applyOwnProcessingType(FanProcessingType type) {
-        return vs_clockwork$ownProcessingType;
+        return type != null ? type : vs_clockwork$ownProcessingType;
     }
 
     @Override
