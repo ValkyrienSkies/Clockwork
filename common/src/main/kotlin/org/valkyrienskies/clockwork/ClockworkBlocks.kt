@@ -1,5 +1,6 @@
 package org.valkyrienskies.clockwork
 
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.WanderliteSpiderCoreBlock
 import org.valkyrienskies.clockwork.content.physicalities.wheel.WheelHubBlock
 import org.valkyrienskies.clockwork.content.physicalities.steering.HandbrakeBlock
 import org.valkyrienskies.clockwork.content.physicalities.steering.ThrottleLeverBlock
@@ -38,6 +39,7 @@ import net.minecraft.world.item.CreativeModeTabs
 import net.minecraft.world.item.Item
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.SoundType
 import net.minecraft.world.level.block.state.BlockBehaviour
 import net.minecraft.world.level.block.state.BlockState
 import org.valkyrienskies.clockwork.ClockworkMod.REGISTRATE
@@ -1211,6 +1213,11 @@ object ClockworkBlocks {
         }
         .tab(ClockworkMod.BASE_CREATIVE_TABINFO)
         .build()
+        .register()
+
+    @JvmField
+    val WANDERLITE_SPIDER_CORE = REGISTRATE.block("wanderlite_spider_core", ::WanderliteSpiderCoreBlock)
+        .properties { it.strength(3f, 6f).sound(SoundType.AMETHYST) }
         .register()
 
     @JvmField

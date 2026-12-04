@@ -1,5 +1,6 @@
 package org.valkyrienskies.clockwork
 
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.SpiderControlPacket
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrEntityTransitPacket
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrEffectPacket
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrCrossingPacket
@@ -152,7 +153,8 @@ enum class ClockworkPackets(
     GATEMAKYR_CHUNKS(GatemakyrChunkWatchPacket::class.java, ::GatemakyrChunkWatchPacket),
     HANDBRAKE_EFFECT(HandbrakeEffectPacket::class.java, ::HandbrakeEffectPacket),
     RESIZE_TIRE(ResizeTirePacket::class.java, ::ResizeTirePacket),
-    ADJUST_STRUT(StrutAdjustPacket::class.java, ::StrutAdjustPacket);
+    ADJUST_STRUT(StrutAdjustPacket::class.java, ::StrutAdjustPacket),
+    SPIDER_CONTROL(SpiderControlPacket::class.java, ::SpiderControlPacket);
 
     init {
         packetChannel.registerPacket(type as Class<CWPacket>, factory as Function<FriendlyByteBuf, CWPacket>)

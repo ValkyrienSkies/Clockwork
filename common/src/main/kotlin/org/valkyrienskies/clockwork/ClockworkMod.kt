@@ -1,5 +1,6 @@
 package org.valkyrienskies.clockwork
 
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.WanderliteSpiderController
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrServer
 import org.valkyrienskies.clockwork.content.physicalities.wheel.WheelContacts
 import org.valkyrienskies.clockwork.content.physicalities.wheel.WheelSurface
@@ -134,6 +135,7 @@ object ClockworkMod {
         WheelSurface.registerPhysics()
 
         vsCore.registerAttachment(PocketForcesController::class.java)
+        vsCore.registerAttachment(WanderliteSpiderController::class.java) { useTransientSerializer() }
         vsCore.registerAttachment(WanderShipControl::class.java)
         //vsCore.registerAttachment(GasThrusterController::class.java)
         vsCore.registerAttachment(PropellerController::class.java)

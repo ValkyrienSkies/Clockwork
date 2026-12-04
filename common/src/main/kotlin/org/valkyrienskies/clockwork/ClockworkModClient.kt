@@ -1,5 +1,7 @@
 package org.valkyrienskies.clockwork
 
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.SpiderRidingClient
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.WanderliteSpiderLegRenderer
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrClient
 import org.valkyrienskies.clockwork.content.physicalities.wheel.WheelEffects
 import org.valkyrienskies.clockwork.content.physicalities.steering.SteeringWheelClient
@@ -19,6 +21,7 @@ import org.valkyrienskies.clockwork.content.curiosities.rope.RopeKnotEntityRende
 import net.createmod.catnip.outliner.Outliner
 import net.createmod.ponder.foundation.PonderIndex
 import net.fabricmc.fabric.api.client.rendering.v1.LivingEntityFeatureRendererRegistrationCallback
+import net.minecraft.client.renderer.entity.NoopRenderer
 import net.minecraft.client.renderer.entity.EntityRendererProvider
 import net.minecraft.client.renderer.entity.LivingEntityRenderer
 import net.minecraft.client.Minecraft
@@ -118,6 +121,9 @@ object ClockworkModClient {
     fun initClient() {
         GravitronEffects.registerMaterials()
         EntityRendererRegistry.register({ ClockworkEntities.ROPE_KNOT }, ::RopeKnotEntityRenderer)
+        EntityRendererRegistry.register({ ClockworkEntities.WANDERLITE_SPIDER_LEG }, ::WanderliteSpiderLegRenderer)
+        EntityRendererRegistry.register({ ClockworkEntities.WANDERLITE_SPIDER_SEAT }, ::NoopRenderer)
+        ClientTickEvent.CLIENT_POST.register(SpiderRidingClient::tick)
         PonderIndex.addPlugin(ClockworkPonderPlugin())
         ClientTickEvent.CLIENT_LEVEL_POST.register {
             WANDERWAND_EFFECT_RENDERER.clientTick(it)

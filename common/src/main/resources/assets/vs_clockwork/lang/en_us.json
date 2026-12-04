@@ -808,6 +808,12 @@
   "vs_clockwork.subtitle.balloon_leaking_heavy": "Hot air balloon rapidly leaking",
   "vs_clockwork.subtitle.balloon_rupture": "Hot air balloon ruptured",
 
+  "block.vs_clockwork.wanderlite_spider_core": "Wanderlite Spider Core",
+  "entity.vs_clockwork.wanderlite_spider_leg": "Wanderlite Spider Leg",
+  "entity.vs_clockwork.wanderlite_spider_seat": "Wanderlite Spider Saddle",
+  "item.vs_clockwork.wanderlite_spider_spawn_egg": "Wanderlite Spider Spawn Egg",
+  "death.attack.wanderlite_spider_bite": "%1$s was bitten by a Wanderlite Spider",
+  "death.attack.wanderlite_spider_bite.player": "%1$s was bitten by a Wanderlite Spider while escaping %2$s",
   "block.vs_clockwork.wanderlite_block": "Block of Wanderlite",
   "item.vs_clockwork.wanderlite_block": "Block of Wanderlite",
   "block.vs_clockwork.wanderlite_bricks": "Wanderlite Bricks",

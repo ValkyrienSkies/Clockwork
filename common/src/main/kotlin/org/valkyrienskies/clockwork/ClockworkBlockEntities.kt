@@ -1,5 +1,7 @@
 package org.valkyrienskies.clockwork
 
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.WanderliteSpiderCoreBlockEntity
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.WanderliteSpiderCoreRenderer
 import org.valkyrienskies.clockwork.content.physicalities.wheel.WheelHubBlockEntity
 import org.valkyrienskies.clockwork.content.physicalities.wheel.WheelHubRenderer
 import org.valkyrienskies.clockwork.content.physicalities.steering.HandbrakeBlockEntity
@@ -1066,6 +1068,13 @@ object ClockworkBlockEntities {
         .renderer { NonNullFunction { context: BlockEntityRendererProvider.Context ->
             RopeWinchRenderer(context)
         } }.register()
+
+    @JvmField
+    val WANDERLITE_SPIDER_CORE = ClockworkMod.REGISTRATE
+        .blockEntity("wanderlite_spider_core", ::WanderliteSpiderCoreBlockEntity)
+        .validBlocks(ClockworkBlocks.WANDERLITE_SPIDER_CORE)
+        .renderer { NonNullFunction(::WanderliteSpiderCoreRenderer) }
+        .register()
 
     @JvmField
     val GRIP_PAD = ClockworkMod.REGISTRATE

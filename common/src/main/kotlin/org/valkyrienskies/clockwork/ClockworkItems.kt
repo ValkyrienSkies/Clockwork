@@ -1,5 +1,6 @@
 package org.valkyrienskies.clockwork
 
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.WanderliteSpiderSpawnEggItem
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrItem
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrItemRenderer
 import org.valkyrienskies.clockwork.content.physicalities.wheel.AirPumpItem
@@ -283,6 +284,12 @@ object ClockworkItems {
             .tag(AllTags.AllItemTags.WRENCH.tag)
             .model(AssetLookup.itemModelWithPartials())
             .register()
+
+    @JvmField
+    val WANDERLITE_SPIDER_SPAWN_EGG = REGISTRATE.item("wanderlite_spider_spawn_egg", ::WanderliteSpiderSpawnEggItem)
+        .tab(ClockworkMod.BASE_CREATIVE_TABINFO)
+        .model(AssetLookup.existingItemModel())
+        .register()
 
     @JvmField
     val WANDERLITE_CRYSTAL: ItemEntry<WanderliteCrystal> = REGISTRATE.item("wanderlite_crystal") { properties: Item.Properties? ->
