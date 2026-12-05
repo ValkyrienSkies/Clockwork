@@ -1,6 +1,7 @@
 package org.valkyrienskies.clockwork.content.kinetics.plotting
 
 import com.simibubi.create.AllBlocks
+import com.simibubi.create.CreateClient
 import com.simibubi.create.foundation.gui.AllIcons
 import com.simibubi.create.foundation.gui.widget.IconButton
 import net.createmod.catnip.gui.AbstractSimiScreen
@@ -15,23 +16,26 @@ import net.minecraft.client.gui.components.Tooltip
 import net.minecraft.client.gui.screens.ConfirmScreen
 import net.minecraft.Util
 import net.minecraft.network.chat.Component
+import net.minecraft.nbt.CompoundTag
+import net.minecraft.util.FormattedCharSequence
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.item.Items
-import net.minecraft.world.level.block.state.BlockState
 import org.lwjgl.glfw.GLFW
-import org.valkyrienskies.clockwork.ClockworkBlocks
 import org.valkyrienskies.clockwork.content.schematics.VdexSketchSound
-import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorBlock
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorComparison
+import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorFace
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorFunction
 import java.util.Locale
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.pow
 
 class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSimiScreen(tr("title")) {
-    private val files = PlottingPlanFiles(Minecraft.getInstance().gameDirectory.toPath().resolve("schematics/plotting"))
+    private val schematicsDir = Minecraft.getInstance().gameDirectory.toPath().resolve("schematics")
+    private val files = PlottingPlanFiles(schematicsDir.resolve("plotting"))
     private var fileMessage: Component? = null
     private val documents = loadDocuments()
     private var activePlan = 0
@@ -40,6 +44,16 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         set(value) { documents[activePlan] = documents[activePlan].copy(plan = value) }
     private val simulation = PlottingSimulation().apply { reset(plan) }
     private val wireRenderer = PlottingWireRenderer()
+    private val previewRenderer = PlottingPreviewRenderer()
+    private var scene: PlottingScene? = null
+    private var currentLayer = plan.nodes.minOfOrNull { it.layer } ?: 0
+    private var onionSkin = true
+    private var preview3D = false
+    private var exportMode = PlottingExportMode.STUB_IO_RELAYS
+    private var compiledNodes: List<PlottingNode>? = null
+    private var compiledMode: PlottingExportMode? = null
+    private lateinit var compiled: CompiledSchematic
+    private var orbitButton: Int? = null
     private val devices by lazy { minecraft?.level?.let(PlottingDevices::discover) ?: emptyList() }
     private var dropdown: PlottingDropdown? = null
     private var contextMenu: PlottingContextMenu? = null
@@ -62,9 +76,11 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
     private var rebuildPending = false
     private var closing = false
     private var inspectorScroll = 0
+    private var inspectorContentBottom = 0
     private var buildingInspector = false
     private var sketchSound: VdexSketchSound? = null
-    private val labels = mutableListOf<Triple<Int, Int, Component>>()
+    private data class Label(val x: Int, val y: Int, val text: FormattedCharSequence, val color: Int)
+    private val labels = mutableListOf<Label>()
     private val invalid = mutableSetOf<String>()
     private var save: IconButton? = null
     private var saveWithoutClosing: IconButton? = null
@@ -81,6 +97,7 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         rightClick = null
         dragging = null
         panning = false
+        orbitButton = null
         setWindowSize((width - 12).coerceAtMost(1000), (height - 12).coerceAtMost(650))
         super.init()
         rebuild()
@@ -92,7 +109,7 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         setFocused(null)
         labels.clear()
         invalid.clear()
-        if (node == null) inspectorScroll = 0
+        inspectorContentBottom = 0
         button(inspector, 55, 40, "plans", Component.literal("${activePlan + 1}/${documents.size}")) {
             activePlan = (activePlan + 1) % documents.size
             changePlan()
@@ -123,24 +140,40 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         toolbarButton(138, 34, "speed", Component.literal("${20 / speed}t/s")) {
             speed = when (speed) { 1 -> 4; 4 -> 20; else -> 1 }; rebuildPending = true
         }
-        toolbarButton(174, 28, "home", Component.literal("⌂")) { panX = 16.0; panY = 16.0; zoom = 1.0 }
+        toolbarButton(174, 28, "home", Component.literal("⌂")) {
+            if (preview3D) previewRenderer.reset() else { panX = 16.0; panY = 16.0; zoom = 1.0 }
+        }
         toolbarButton(204, 25, "undo", Component.literal("<")) { history(undo, redo) }
         toolbarButton(231, 25, "redo", Component.literal(">")) { history(redo, undo) }
+        val layers = plan.nodes.map { it.layer }.distinct().sorted()
+        toolbarButton(260, 24, "layer_down", Component.literal("▼")) { stepLayer(-1) }.active = currentLayer > -PlottingPlan.LAYER_LIMIT
+        toolbarButton(286, 42, "layer", tr("layer", currentLayer), tr("layer_jump", layers.joinToString().ifEmpty { "—" })) {
+            setLayer(layers.firstOrNull { it > currentLayer } ?: layers.firstOrNull() ?: 0)
+        }
+        toolbarButton(330, 24, "layer_up", Component.literal("▲")) { stepLayer(1) }.active = currentLayer < PlottingPlan.LAYER_LIMIT
+        toolbarButton(356, 28, "onion_skin", Component.literal(if (onionSkin) "◎" else "○")) {
+            onionSkin = !onionSkin; rebuildPending = true
+        }.active = !preview3D
+        toolbarButton(386, 32, if (preview3D) "view_2d" else "view_3d", Component.literal(if (preview3D) "2D" else "3D")) {
+            preview3D = !preview3D
+            dragging = null; rightClick = null; panning = false; orbitButton = null
+            wire = null; placing = null; rebuildPending = true
+        }
         PlottingKind.entries.forEachIndexed { i, kind ->
-            button(6, 55 + i * 25, 22, "kind.${kind.name.lowercase()}", Component.literal(listOf("ƒ", "#", "I", "O")[i])) {
-                placing = kind; wire = null; playing = false; rebuildPending = true
-            }
+            button(6, 55 + i * 22, 22, "kind.${kind.name.lowercase()}", Component.literal(kindSymbol(kind))) {
+                placing = kind; wire = null; playing = false; fileMessage = null; rebuildPending = true
+            }.active = !preview3D
         }
         val folder = IconButton(guiLeft + windowWidth - 25, guiTop + 4, AllIcons.I_OPEN_FOLDER)
         folder.withCallback<IconButton> {
             fileAction {
-                java.nio.file.Files.createDirectories(files.directory)
+                Files.createDirectories(files.directory)
                 Util.getPlatform().openFile(files.directory.toFile())
             }
         }
         folder.setToolTip(tr("folder"))
         addRenderableWidget(folder)
-        button(6, 155, 22, "reload", Component.literal("R")) {
+        button(6, 55 + PlottingKind.entries.size * 22, 22, "reload", Component.literal("R")) {
             playing = false
             if (documents.any { it.dirty }) minecraft?.setScreen(ConfirmScreen({ reload ->
                 if (reload) reloadDocuments()
@@ -150,45 +183,39 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         buildingInspector = true
         inspector()
         buildingInspector = false
+        if (inspectorScroll > maxInspectorScroll()) {
+            inspectorScroll = maxInspectorScroll()
+            rebuild()
+        }
     }
 
     private fun inspector() {
         val n = node
         if (n == null) {
-            if (be.plans.isNotEmpty()) button(inspector, 78, 150, "import_table") {
-                val imported = be.plans.filter { old -> documents.none { it.plan.write() == old.write() } }
-                    .take(PlottingPlanFiles.MAX_DOCUMENTS - documents.size)
-                documents.addAll(imported.map { PlottingDocument(it) })
-                if (imported.isNotEmpty()) { activePlan = documents.size - imported.size; changePlan() }
-                fileMessage = tr("imported", imported.size)
-            }
-            label(inspector, if (be.plans.isEmpty()) 82 else 105, Component.literal(documents[activePlan].file?.fileName?.toString() ?: tr("unsaved_file").string))
+            overview()
             return
         }
-        label(inspector, 53, Component.literal("#${n.id} ").append(tr("kind.${n.kind.name.lowercase()}")))
+        label(inspector, 53, Component.literal("#${n.id} ").append(tr("kind.${n.kind.name.lowercase()}"))
+            .append(" (").append(tr("layer", n.layer)).append(")"))
         textBox(inspector, 67, 150, n.name) { update(n.id, reset = false) { old -> old.copy(name = it) } }
-        button(inspector, 89, 72, "settings") { ioTab = false; rebuildPending = true }
-        button(inspector + 76, 89, 74, "io") { ioTab = true; rebuildPending = true }
-        if (ioTab && n.inputCount > 0) {
-            selectedInput = selectedInput.coerceAtMost(n.inputCount - 1)
-            repeat(n.inputCount) { index -> button(inspector + index * 50, 113, 47, "input", Component.literal("${'A' + index}")) {
-                selectedInput = index; rebuildPending = true
-            } }
-            val binding = n.inputs[selectedInput]
-            label(inspector, 137, binding.source?.let { tr("from", it) } ?: tr("constant"))
-            numeric(inspector, 151, "binding", binding.constant) { value ->
-                update(n.id) { it.copy(inputs = it.inputs.mapIndexed { i, input -> if (i == selectedInput) input.copy(constant = value) else input }) }
-            }
-            button(inspector, 176, 150, "connection.${binding.connection.name.lowercase()}") {
-                val next = PlottingConnection.entries[(binding.connection.ordinal + 1) % PlottingConnection.entries.size]
-                update(n.id) { it.copy(inputs = it.inputs.mapIndexed { i, input -> if (i == selectedInput) input.copy(connection = next) else input }) }
-                rebuildPending = true
-            }
-            button(inspector, 199, 150, "disconnect") { bind(n.id, selectedInput, null) }
+        val hasPortSettings = n.inputCount > 0 || n.kind == PlottingKind.FUNCTION || (n.kind == PlottingKind.INPUT && n.device.isEmpty())
+        button(inspector, 89, 72, "settings") { ioTab = false; rebuildPending = true }.active = n.kind != PlottingKind.RELAY
+        button(inspector + 76, 89, 74, "io") { ioTab = true; rebuildPending = true }.active = hasPortSettings
+        var y = 239
+        if ((ioTab && hasPortSettings) || n.kind == PlottingKind.RELAY) {
+            y = portInspector(n)
         } else if (n.kind == PlottingKind.FUNCTION) {
             button(inspector, 113, 150, "function", functionName(n)) {
                 val f = CombobulatorFunction.entries[(n.operation.function.ordinal + 1) % CombobulatorFunction.entries.size]
-                update(n.id) { it.copy(operation = it.operation.copy(function = f)) }; rebuildPending = true
+                update(n.id) { old ->
+                    var next = old.copy(operation = old.operation.copy(function = f))
+                    for (port in old.inputCount until next.inputCount) {
+                        if ((-1 until port).any { next.face(it) == next.face(port) })
+                            next = next.withPortFace(port, next.availableFaces(port).first())
+                    }
+                    next
+                }
+                rebuildPending = true
             }
             when {
                 n.operation.function == CombobulatorFunction.COMPARE -> {
@@ -243,9 +270,149 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
                 numeric(inspector, 190 + offset, "test_value", simulation.inputValue(n)) { simulation.setInput(n.id, it) }
             }
         }
-        val y = 239
         button(inspector, y, 72, "rotate") { update(n.id) { it.copy(rotation = (it.rotation + 1) % 4) }; rebuildPending = true }
         button(inspector + 76, y, 74, "delete") { removeSelected() }
+        button(inspector, y + 23, 72, "context.move_down", Component.literal("Y−")) { moveLayer(n, -1) }.active = freeCell(n.x, n.y, n.layer - 1)
+        button(inspector + 76, y + 23, 74, "context.move_up", Component.literal("Y+")) { moveLayer(n, 1) }.active = freeCell(n.x, n.y, n.layer + 1)
+    }
+
+    private fun portInspector(n: PlottingNode): Int {
+        var y = 113
+        if (n.inputCount > 0) {
+            selectedInput = selectedInput.coerceIn(0, n.inputCount - 1)
+            val port = selectedInput
+            repeat(n.inputCount) { index ->
+                button(inspector + index * 50, y, 47, "input", Component.literal("${'A' + index}")) {
+                    selectedInput = index; rebuildPending = true
+                }.active = port != index
+            }
+            val binding = n.input(port)
+            label(inspector, 137, binding.source?.let { tr("from", it) } ?: tr("constant"))
+            numeric(inspector, 151, "binding", binding.constant) { value ->
+                update(n.id) { it.copy(inputs = it.inputs.mapIndexed { i, input -> if (i == port) input.copy(constant = value) else input }) }
+            }
+            button(inspector, 176, 150, "connection.${binding.connection.name.lowercase()}") {
+                val next = PlottingConnection.entries[(binding.connection.ordinal + 1) % PlottingConnection.entries.size]
+                update(n.id) { it.copy(inputs = it.inputs.mapIndexed { i, input -> if (i == port) input.copy(connection = next) else input }) }
+                rebuildPending = true
+            }
+            button(inspector, 199, 150, "disconnect") { bind(n.id, port, null) }.active = binding.source != null
+            faceButton(n, port, 222)
+            y = 245
+        }
+        if (n.kind == PlottingKind.FUNCTION || (n.kind == PlottingKind.INPUT && n.device.isEmpty())) {
+            faceButton(n, -1, y)
+            y += 23
+        }
+        return y
+    }
+
+    private fun faceButton(n: PlottingNode, port: Int, y: Int) {
+        val key = if (port < 0) "output_face" else "face"
+        val title = tr(key, faceName(n, port))
+        if (n.kind == PlottingKind.OUTPUT && n.device.isNotEmpty()) {
+            val ports = devices.firstOrNull { it.id == n.device }?.inputs.orEmpty()
+            button(inspector, y, 150, key, title, title) {
+                val next = ports[(ports.indexOfFirst { it.side == n.deviceSide } + 1) % ports.size]
+                update(n.id) { it.copy(deviceSide = next.side, reading = next.reading) }
+                rebuildPending = true
+            }.active = ports.size > 1
+        } else {
+            button(inspector, y, 150, key, title, title) {
+                val next = CombobulatorFace.entries[(n.face(port).ordinal + 1) % CombobulatorFace.entries.size]
+                update(n.id) { it.withPortFace(port, next) }
+                rebuildPending = true
+            }
+        }
+    }
+
+    private fun faceName(n: PlottingNode, port: Int) =
+        if (n.device.isNotEmpty() && (n.kind == PlottingKind.INPUT || n.kind == PlottingKind.OUTPUT))
+            tr("side.${n.worldDirection(port).serializedName}") else tr("face.${n.face(port).name.lowercase()}")
+
+    private fun compileSchematic(): CompiledSchematic {
+        if (compiledNodes !== plan.nodes || compiledMode != exportMode) {
+            compiled = PlottingSchematicExporter.compile(plan, exportMode)
+            compiledNodes = plan.nodes
+            compiledMode = exportMode
+        }
+        return compiled
+    }
+
+    private fun overview() {
+        var y = 79
+        if (be.plans.isNotEmpty()) {
+            button(inspector, y, 150, "import_table") {
+                val imported = be.plans.filter { old -> documents.none { it.plan.write() == old.write() } }
+                    .take(PlottingPlanFiles.MAX_DOCUMENTS - documents.size)
+                documents.addAll(imported.map { PlottingDocument(it) })
+                if (imported.isNotEmpty()) { activePlan = documents.size - imported.size; changePlan() }
+                fileMessage = tr("imported", imported.size)
+            }
+            y += 23
+        }
+        val filename = documents[activePlan].file?.fileName?.toString()
+        y = wrappedLabel(y, filename?.let(Component::literal) ?: tr("unsaved_file"))
+        val validation = compileSchematic().validation
+        val bounds = validation.bounds
+        y = wrappedLabel(y + 3, tr("export_summary", bounds.x, bounds.y, bounds.z, validation.blockCount, validation.cableCount))
+        y = wrappedLabel(y, tr("export_issues", validation.errors.size, validation.warnings.size)) + 3
+        button(inspector, y, 150, "export_mode.${exportMode.name.lowercase()}") {
+            exportMode = PlottingExportMode.entries[(exportMode.ordinal + 1) % PlottingExportMode.entries.size]
+            fileMessage = null; rebuildPending = true
+        }
+        val firstError = validation.errors.firstOrNull()?.let(::issueText)
+        button(inspector, y + 22, 150, "export", tooltip = firstError ?: tr("export")) { exportSchematic() }.active = firstError == null
+        y += 46
+        for (issue in (validation.errors + validation.warnings).take(3)) {
+            val color = if (issue in validation.errors) 0xffff8880.toInt() else 0xffffcf83.toInt()
+            y = wrappedLabel(y, issueText(issue), color) + 3
+        }
+    }
+
+    private fun issueText(issue: ExportIssue): Component {
+        val prefix = issue.nodeId?.let { "#$it " }.orEmpty()
+        val port = issue.port?.let { if (it < 0) "> · " else "${'A' + it} · " }.orEmpty()
+        return Component.literal(prefix + port + issue.message)
+    }
+
+    private fun exportSchematic() {
+        val result = compileSchematic()
+        val data = result.data ?: run {
+            fileMessage = result.validation.errors.firstOrNull()?.let(::issueText)
+            return
+        }
+        val name = plan.name
+        val warnings = result.validation.warnings.size
+        try {
+            val filename = PlottingSchematicExporter.schematicPath(schematicsDir, name)
+            if (Files.exists(filename)) confirmOverwrite(name, filename.fileName.toString(), data, warnings)
+            else writeExport(name, data, warnings, false)
+        } catch (e: Exception) {
+            fileMessage = tr("export_failed", e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun confirmOverwrite(name: String, filename: String, data: CompoundTag, warnings: Int) {
+        minecraft?.setScreen(ConfirmScreen({ confirm ->
+            minecraft?.setScreen(this)
+            if (confirm) writeExport(name, data, warnings, true)
+        }, tr("export_overwrite"), tr("export_overwrite_confirm", filename)))
+    }
+
+    private fun writeExport(name: String, data: CompoundTag, warnings: Int, overwrite: Boolean) {
+        try {
+            val file = PlottingSchematicExporter.writeSchematic(schematicsDir, name, data, overwrite)
+            CreateClient.SCHEMATIC_SENDER.refresh()
+            editSound(true)
+            fileMessage = if (warnings == 0) tr("export_success", file.fileName.toString())
+                else tr("export_success_warnings", file.fileName.toString(), warnings)
+        } catch (e: FileAlreadyExistsException) {
+            if (overwrite) fileMessage = tr("export_failed", e.message ?: name)
+            else confirmOverwrite(name, PlottingSchematicExporter.schematicPath(schematicsDir, name).fileName.toString(), data, warnings)
+        } catch (e: Exception) {
+            fileMessage = tr("export_failed", e.message ?: e.javaClass.simpleName)
+        }
     }
 
     private fun textBox(x: Int, y: Int, w: Int, initial: String, change: (String) -> Unit) {
@@ -282,21 +449,40 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         }
     }
 
-    private fun toolbarButton(x: Int, w: Int, key: String, title: Component = tr(key), action: () -> Unit) {
-        val scale = minOf(1.0, (windowWidth - 12) / 250.0)
-        button(6 + ((x - 6) * scale).toInt(), 29, (w * scale).toInt(), key, title, action)
+    private fun toolbarButton(x: Int, w: Int, key: String, title: Component = tr(key), tooltip: Component = tr(key), action: () -> Unit): Button {
+        val scale = minOf(1.0, (windowWidth - 12) / (418.0 - 6))
+        val start = ((x - 6) * scale).toInt()
+        val end = ((x + w - 6) * scale).toInt()
+        return button(6 + start, 29, end - start, key, title, tooltip, action)
     }
 
-    private fun button(x: Int, y: Int, w: Int, key: String, title: Component = tr(key), action: () -> Unit) {
-        val tooltip = if (key == "function" && node?.kind == PlottingKind.FUNCTION)
-            Component.translatable("gui.vs_clockwork.combobulator.function_hint.${node!!.operation.function.name.lowercase()}") else tr(key)
-        addRenderableWidget(Button.builder(title) { action() }.bounds(guiLeft + x, guiTop + shifted(y), w, 18)
-            .tooltip(Tooltip.create(tooltip)).build()).visible = visible(y)
+    private fun button(x: Int, y: Int, w: Int, key: String, title: Component = tr(key), tooltip: Component = tr(key), action: () -> Unit): Button {
+        val hint = if (key == "function" && node?.kind == PlottingKind.FUNCTION)
+            Component.translatable("gui.vs_clockwork.combobulator.function_hint.${node!!.operation.function.name.lowercase()}") else tooltip
+        return addRenderableWidget(Button.builder(title) { action() }.bounds(guiLeft + x, guiTop + shifted(y), w, 18)
+            .tooltip(Tooltip.create(hint)).build()).also { it.visible = visible(y) }
     }
 
     private fun shifted(y: Int) = y + if (buildingInspector) (if (node != null) 26 else 0) - inspectorScroll else 0
-    private fun visible(y: Int) = !buildingInspector || shifted(y) >= 78 && shifted(y) + 18 < windowHeight - 25
-    private fun label(x: Int, y: Int, text: Component) { if (visible(y)) labels.add(Triple(x, shifted(y), text)) }
+    private fun maxInspectorScroll() = max(0, inspectorContentBottom - (windowHeight - 28))
+    private fun visible(y: Int, height: Int = 18): Boolean {
+        if (!buildingInspector) return true
+        val top = shifted(y)
+        inspectorContentBottom = max(inspectorContentBottom, top + inspectorScroll + height)
+        return top >= 78 && top + height <= windowHeight - 25
+    }
+    private fun label(x: Int, y: Int, text: Component) {
+        if (visible(y, font.lineHeight))
+            labels.add(Label(x, shifted(y), Component.literal(fit(text.string, 150)).visualOrderText, LABEL_COLOR))
+    }
+    private fun wrappedLabel(startY: Int, text: Component, color: Int = LABEL_COLOR): Int {
+        var y = startY
+        for (line in font.split(text, 150)) {
+            if (visible(y, font.lineHeight)) labels.add(Label(inspector, shifted(y), line, color))
+            y += font.lineHeight + 1
+        }
+        return y
+    }
     private fun checkpoint() { undo.addLast(plan); while (undo.size > 50) undo.removeFirst(); redo.clear() }
     private fun update(id: Int, reset: Boolean = true, transform: (PlottingNode) -> PlottingNode) {
         checkpoint()
@@ -306,14 +492,20 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
     private fun reset() { playing = false; clock = 0; simulation.reset(plan) }
     private fun changePlan() {
         contextMenu = null; rightClick = null
-        selected = null; wire = null; placing = null; undo.clear(); redo.clear(); panX = 16.0; panY = 16.0
+        selected = null; wire = null; placing = null; dragging = null; panning = false; orbitButton = null
+        undo.clear(); redo.clear(); panX = 16.0; panY = 16.0; zoom = 1.0
+        currentLayer = plan.nodes.minOfOrNull { it.layer } ?: 0
+        previewRenderer.reset()
         inspectorScroll = 0
         reset(); rebuildPending = true
     }
     private fun history(from: ArrayDeque<PlottingPlan>, to: ArrayDeque<PlottingPlan>) {
         if (from.isEmpty()) return
         contextMenu = null; rightClick = null
-        to.addLast(plan); plan = from.removeLast(); selected = null; wire = null; reset(); rebuildPending = true
+        val selectedId = selected
+        to.addLast(plan); plan = from.removeLast()
+        select(plan.nodes.firstOrNull { it.id == selectedId })
+        wire = null; dragging = null; reset(); rebuildPending = true
     }
     private fun bind(id: Int, port: Int, source: Int?) {
         if (plan.nodes.firstOrNull { it.id == id }?.inputs?.getOrNull(port)?.source == source) {
@@ -334,30 +526,59 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         selected = null; wire = null; reset(); rebuildPending = true
     }
 
-    private fun freeCell(x: Int, y: Int) = x in -64..64 && y in -64..64 && plan.nodes.none { it.x == x && it.y == y }
+    private fun select(n: PlottingNode?) {
+        selected = n?.id
+        if (n != null) currentLayer = n.layer
+        inspectorScroll = 0
+        rebuildPending = true
+    }
+
+    private fun setLayer(layer: Int) {
+        val next = layer.coerceIn(-PlottingPlan.LAYER_LIMIT, PlottingPlan.LAYER_LIMIT)
+        if (currentLayer == next) return
+        currentLayer = next
+        dragging = null; rightClick = null
+        if (selected != null && node?.layer != currentLayer) select(null)
+        rebuildPending = true
+    }
+
+    private fun stepLayer(delta: Int) = setLayer(currentLayer + delta)
+
+    private fun freeCell(x: Int, y: Int, layer: Int, except: Int? = null) =
+        layer in -PlottingPlan.LAYER_LIMIT..PlottingPlan.LAYER_LIMIT &&
+            x in -PlottingPlan.GRID_LIMIT..PlottingPlan.GRID_LIMIT && y in -PlottingPlan.GRID_LIMIT..PlottingPlan.GRID_LIMIT &&
+            plan.nodes.none { it.id != except && it.x == x && it.y == y && it.layer == layer }
+
+    private fun moveLayer(n: PlottingNode, delta: Int) {
+        val target = n.layer + delta
+        if (!freeCell(n.x, n.y, target)) return
+        update(n.id) { it.copy(layer = target) }
+        currentLayer = target
+        editSound(true); rebuildPending = true
+    }
 
     private fun addNode(x: Int, y: Int, kind: PlottingKind, copy: PlottingNode? = null) {
-        if (plan.nodes.size >= PlottingPlan.MAX_NODES || !freeCell(x, y)) return
+        if (plan.nodes.size >= PlottingPlan.MAX_NODES || !freeCell(x, y, currentLayer)) return
         val id = (1..PlottingPlan.MAX_NODES).first { candidate -> plan.nodes.none { it.id == candidate } }
-        val added = copy?.copy(id = id, x = x, y = y, inputs = copy.inputs.map { it.copy(source = null) })
-            ?: PlottingNode(id, x, y, kind)
+        val added = copy?.copy(id = id, x = x, y = y, layer = currentLayer, inputs = copy.inputs.map { it.copy(source = null) })
+            ?: PlottingNode(id, x, y, kind, layer = currentLayer)
         checkpoint()
         plan = plan.copy(nodes = plan.nodes + added)
         editSound(true)
-        selected = id; placing = null; wire = null; inspectorScroll = 0; reset(); rebuildPending = true
+        select(added); placing = null; wire = null; reset()
     }
 
     private fun duplicateNode(n: PlottingNode) {
         if (plan.nodes.size >= PlottingPlan.MAX_NODES) return
         for (radius in 1..128) {
             for ((dx, dy) in listOf(radius to 0, 0 to radius, -radius to 0, 0 to -radius)) {
-                if (freeCell(n.x + dx, n.y + dy)) { addNode(n.x + dx, n.y + dy, n.kind, n); return }
+                if (freeCell(n.x + dx, n.y + dy, n.layer)) { addNode(n.x + dx, n.y + dy, n.kind, n); return }
             }
             for (dx in -radius..radius) for (dy in intArrayOf(-radius, radius)) {
-                if (freeCell(n.x + dx, n.y + dy)) { addNode(n.x + dx, n.y + dy, n.kind, n); return }
+                if (freeCell(n.x + dx, n.y + dy, n.layer)) { addNode(n.x + dx, n.y + dy, n.kind, n); return }
             }
             for (dy in -radius + 1 until radius) for (dx in intArrayOf(radius, -radius)) {
-                if (freeCell(n.x + dx, n.y + dy)) { addNode(n.x + dx, n.y + dy, n.kind, n); return }
+                if (freeCell(n.x + dx, n.y + dy, n.layer)) { addNode(n.x + dx, n.y + dy, n.kind, n); return }
             }
         }
     }
@@ -374,19 +595,21 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
     private fun openContextMenu(mouseX: Double, mouseY: Double) {
         val hit = portAt(mouseX, mouseY, true)
         val (x, y) = grid(mouseX, mouseY)
-        val n = hit?.first ?: plan.nodes.lastOrNull { it.x == x && it.y == y }
+        val n = hit?.first ?: nodeAt(x, y)
         wire = null; placing = null; dragging = null; panning = false
-        selected = n?.id; inspectorScroll = 0; rebuildPending = true
+        select(n)
         val actions = mutableListOf<PlottingMenuAction>()
         if (n == null) {
             for (kind in PlottingKind.entries) actions.add(PlottingMenuAction(tr("context.add", tr("kind.${kind.name.lowercase()}")),
-                plan.nodes.size < PlottingPlan.MAX_NODES && freeCell(x, y)) { addNode(x, y, kind) })
+                plan.nodes.size < PlottingPlan.MAX_NODES && freeCell(x, y, currentLayer)) { addNode(x, y, kind) })
         } else {
             actions.add(PlottingMenuAction(tr("context.configure")) { ioTab = false; rebuildPending = true })
             actions.add(PlottingMenuAction(tr("context.duplicate"), plan.nodes.size < PlottingPlan.MAX_NODES) { duplicateNode(n) })
             actions.add(PlottingMenuAction(tr("rotate")) {
                 update(n.id) { it.copy(rotation = (it.rotation + 1) % 4) }; editSound(true); rebuildPending = true
             })
+            actions.add(PlottingMenuAction(tr("context.move_up"), freeCell(n.x, n.y, n.layer + 1)) { moveLayer(n, 1) })
+            actions.add(PlottingMenuAction(tr("context.move_down"), freeCell(n.x, n.y, n.layer - 1)) { moveLayer(n, -1) })
             if (hit != null && hit.second >= 0) actions.add(PlottingMenuAction(tr("context.disconnect_input", "${'A' + hit.second}"),
                 n.inputs[hit.second].source != null) { bind(n.id, hit.second, null) })
             val connected = n.inputs.any { it.source != null } || plan.nodes.any { sink -> sink.inputs.any { it.source == n.id } }
@@ -409,10 +632,14 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
     }
 
     private fun position(n: PlottingNode) = (left + panX + n.x * cell) to (top + panY + n.y * cell)
-    private fun port(n: PlottingNode, index: Int): Pair<Double, Double> {
+    private fun nodeAt(x: Int, y: Int) = plan.nodes.firstOrNull { it.x == x && it.y == y && it.layer == currentLayer }
+    private fun port(n: PlottingNode, side: Direction): Pair<Double, Double> {
         val (x, y) = position(n)
-        val (dx, dy) = n.direction(index)
-        return (x + (32 + dx * 32) * zoom) to (y + (32 + dy * 32) * zoom)
+        return when (side) {
+            Direction.UP -> x + 18 * zoom to y + 18 * zoom
+            Direction.DOWN -> x + 46 * zoom to y + 18 * zoom
+            else -> x + (32 + side.stepX * 32) * zoom to y + (32 + side.stepZ * 32) * zoom
+        }
     }
     private fun canvas(x: Double, y: Double) = x >= left && x < right && y >= top && y < bottom
     private fun grid(x: Double, y: Double) = floor((x - left - panX) / cell).toInt() to floor((y - top - panY) / cell).toInt()
@@ -426,12 +653,15 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
     }
     private fun portAt(x: Double, y: Double, preferInput: Boolean = wire != null): Pair<PlottingNode, Int>? {
         val hits = mutableListOf<Pair<PlottingNode, Int>>()
-        for (n in plan.nodes.asReversed()) for (index in -1 until n.inputCount) {
-            if (!showPorts(n, x, y)) continue
-            if (index == -1 && !n.hasOutput) continue
-            val (px, py) = port(n, index)
-            val radius = max(1.5, 5 * zoom)
-            if (abs(x - px) <= radius && abs(y - py) <= radius) hits.add(n to index)
+        for (n in plan.nodes.asReversed()) {
+            if (n.layer != currentLayer || !showPorts(n, x, y)) continue
+            for (index in (if (n.hasOutput) -1 else 0) until n.inputCount) {
+                val side = n.worldDirection(index)
+                val (px, py) = port(n, side)
+                val radius = max(1.5, 5 * zoom)
+                val halfWidth = if (side.axis == Direction.Axis.Y) max(radius, 8 * zoom) else radius
+                if (abs(x - px) <= halfWidth && abs(y - py) <= radius) hits.add(n to index)
+            }
         }
         return hits.firstOrNull { (it.second >= 0) == preferInput } ?: hits.firstOrNull()
     }
@@ -440,30 +670,55 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         renderBackgroundTexture(g)
         g.drawString(font, fit(title.string, 100), guiLeft + 7, guiTop + 9, 0xffe1d8be.toInt(), false)
         g.fill(left, top, right, bottom, 0xff1c292b.toInt())
+        val mode = if (preview3D) exportMode else PlottingExportMode.INCLUDE_DEVICES
+        val scene = scene?.takeIf { it.nodes === plan.nodes && it.mode == mode }
+            ?: PlottingScene(plan.nodes, mode).also { this.scene = it }
+        val time = if (playing) simulation.ticks + (clock + partialTicks) / speed.toDouble() else -1.0
         g.enableScissor(left, top, right, bottom)
+        try {
+            if (preview3D) previewRenderer.draw(g, scene, left, top, right, bottom, currentLayer, selected, time, tr("layer", currentLayer))
+            else renderEditor(g, scene, mouseX, mouseY, time)
+        } finally {
+            g.disableScissor()
+        }
+        labels.forEach { g.drawString(font, it.text, guiLeft + it.x, guiTop + it.y, it.color, false) }
+        val status = when {
+            invalid.isNotEmpty() -> tr("invalid")
+            wire != null -> tr("wiring", wire!!)
+            placing != null -> tr("place")
+            fileMessage != null -> fileMessage!!
+            else -> tr("status", simulation.ticks, if (playing) tr("play").string else tr("pause").string)
+        }
+        g.drawString(font, fit(status.string, windowWidth - 57), guiLeft + 6, guiTop + windowHeight - 16, 0xff404040.toInt(), false)
+        if (!preview3D && dropdown == null && contextMenu == null && canvas(mouseX.toDouble(), mouseY.toDouble())) {
+            portAt(mouseX.toDouble(), mouseY.toDouble())?.let { (hover, index) ->
+                val name = if (index == -1) tr("output_port", hover.id) else tr("input_port", hover.id, "${'A' + index}")
+                val tip = tr("port", name, faceName(hover, index)).copy()
+                if (scene.wires.any { it.type == PlottingConnection.THINKABLE && !it.valid &&
+                        (if (index == -1) it.source == hover else it.sink == hover && it.port == index) })
+                    tip.append("\n").append(tr("out_of_range"))
+                g.renderTooltip(font, font.split(tip, 210), mouseX, mouseY)
+            }
+        }
+    }
+
+    private fun renderEditor(g: GuiGraphics, scene: PlottingScene, mouseX: Int, mouseY: Int, time: Double) {
         PlottingGridRenderer.draw(g, left, top, right, bottom, panX, panY, cell)
-        val byId = plan.nodes.associateBy { it.id }
         val hovered = if (dropdown == null && contextMenu == null && canvas(mouseX.toDouble(), mouseY.toDouble())) {
             val (gx, gy) = grid(mouseX.toDouble(), mouseY.toDouble())
-            plan.nodes.lastOrNull { it.x == gx && it.y == gy } ?: portAt(mouseX.toDouble(), mouseY.toDouble())?.first
+            nodeAt(gx, gy) ?: portAt(mouseX.toDouble(), mouseY.toDouble())?.first
         } else null
-        val time = if (simulation.ticks == 0L && !playing) -1.0 else simulation.ticks + if (playing) (clock + partialTicks) / speed.toDouble() else 0.0
-        wireRenderer.begin()
-        for (n in plan.nodes) repeat(n.inputCount) { index ->
-            val input = n.inputs[index]
-            val source = byId[input.source] ?: return@repeat
-            wireRenderer.add(port(source, -1), port(n, index), source.direction(-1), n.direction(index),
-                input.connection, time, n.id * 3 + index, zoom, left, top, right, bottom, n.touches(source, index))
-        }
-        wire?.let { id -> byId[id]?.let { wireRenderer.add(port(it, -1), mouseX.toDouble() to mouseY.toDouble(),
-            it.direction(-1), -1 to 0, PlottingConnection.THINKABLE, -1.0, -1, zoom, left, top, right, bottom) } }
-        wireRenderer.draw(g, zoom)
+        if (onionSkin) drawGhostLayer(g, currentLayer - 1)
+        val wires = scene.wires.filter { it.source.layer == currentLayer || it.sink.layer == currentLayer }
+        val wireSource = plan.nodes.firstOrNull { it.id == wire }
+        drawSliceWires(g, wires, wireSource, mouseX, mouseY, time)
         for (n in plan.nodes) {
+            if (n.layer != currentLayer) continue
             val (x, y) = position(n)
             if (x + cell < left || x > right || y + cell < top || y > bottom) continue
-            val state = model(n)
+            val state = scene.states[n.worldPos]
             if (state != null) {
-                GuiGameElement.of(state).rotateBlock(90.0, -90.0, -n.rotation * 90.0)
+                GuiGameElement.of(state).rotateBlock(90.0, 0.0, 0.0)
                     .at<GuiGameElement.GuiRenderBuilder>(x.toFloat(), (y + cell).toFloat(), 0f)
                     .scale(cell).render(g)
             } else if (n.kind == PlottingKind.CONSTANT) {
@@ -479,14 +734,26 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
             g.pose().translate(0.0, 0.0, 220.0)
             val value = if (n.kind == PlottingKind.INPUT || n.kind == PlottingKind.CONSTANT) simulation.inputValue(n) else simulation.values[n.id] ?: 0.0
             if (selected == n.id) g.renderOutline(x.toInt(), y.toInt(), cell.toInt(), cell.toInt(), 0xffe6bd6b.toInt())
+            if (onionSkin && n.worldPos.below() in scene.cells) {
+                g.pose().pushPose()
+                g.pose().translate(x + 3 * zoom, y + 2 * zoom, 0.0)
+                g.pose().scale(zoom.toFloat(), zoom.toFloat(), 1f)
+                g.drawString(font, "-1", 0, 0, BELOW_COLOR, true)
+                g.pose().popPose()
+            }
             if (zoom >= 0.6) {
                 g.fill((x + 7 * zoom).toInt(), (y + 57 * zoom - 10).toInt(), (x + 57 * zoom).toInt(), (y + 57 * zoom).toInt(), 0xc0202828.toInt())
                 g.drawString(font, fit(format(value), (48 * zoom).toInt()), (x + 8 * zoom).toInt(), (y + 57 * zoom - 9).toInt(), if (value.isFinite()) 0xfff0e4bd.toInt() else 0xffff7777.toInt(), false)
             }
             for (index in -1 until n.inputCount) {
-                if (!showPorts(n, mouseX.toDouble(), mouseY.toDouble())) continue
                 if (index == -1 && !n.hasOutput) continue
-                val (px, py) = port(n, index)
+                val side = n.worldDirection(index)
+                if (side.axis != Direction.Axis.Y && !showPorts(n, mouseX.toDouble(), mouseY.toDouble())) continue
+                val (px, py) = port(n, side)
+                if (side.axis == Direction.Axis.Y) {
+                    verticalSocket(g, px, py, side, index)
+                    continue
+                }
                 PlottingWireRenderer.socket(g, px to py, zoom)
                 val wireless = if (index >= 0) n.inputs[index].connection == PlottingConnection.LINK && n.inputs[index].source != null
                     else plan.nodes.any { sink -> sink.inputs.take(sink.inputCount).any { it.source == n.id && it.connection == PlottingConnection.LINK } }
@@ -504,6 +771,8 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
             }
             g.pose().popPose()
         }
+        if (onionSkin) drawGhostLayer(g, currentLayer + 1)
+        drawWireMarkers(g, wires)
         hovered?.let { n ->
             val (x, y) = position(n)
             val name = n.name.ifBlank {
@@ -522,22 +791,112 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
             val px = (left + panX + cx * cell).toInt()
             val py = (top + panY + cy * cell).toInt()
             val size = (64 * zoom).toInt()
-            val free = cx in -64..64 && cy in -64..64 && plan.nodes.none { it.x == cx && it.y == cy && it.id != dragging }
+            val free = freeCell(cx, cy, currentLayer, dragging)
             val color = if (free) 0xffa5ce89.toInt() else 0xffe17d76.toInt()
             g.renderOutline(px, py, size, size, color)
         }
-        g.disableScissor()
-        labels.forEach { (x, y, text) -> g.drawString(font, fit(text.string, 150), guiLeft + x, guiTop + y, 0xffe1d8be.toInt(), false) }
-        val status = when {
-            invalid.isNotEmpty() -> tr("invalid")
-            fileMessage != null -> fileMessage!!
-            wire != null -> tr("wiring", wire!!)
-            placing != null -> tr("place")
-            else -> tr("status", simulation.ticks, if (playing) tr("play").string else tr("pause").string)
+        if (wireSource != null && wireSource.layer != currentLayer && canvas(mouseX.toDouble(), mouseY.toDouble())) {
+            val text = "ΔY " + elevation(currentLayer - wireSource.layer)
+            val x = (mouseX - font.width(text) - 6).coerceAtLeast(left + 2)
+            badge(g, text, x, minOf(mouseY + 9, bottom - 11), LABEL_COLOR)
         }
-        g.drawString(font, fit(status.string, windowWidth - 57), guiLeft + 6, guiTop + windowHeight - 16, 0xff404040.toInt(), false)
-        if (dropdown == null && contextMenu == null && canvas(mouseX.toDouble(), mouseY.toDouble())) portAt(mouseX.toDouble(), mouseY.toDouble())?.let { (hover, index) ->
-            g.renderTooltip(font, if (index == -1) tr("output_port", hover.id) else tr("input_port", hover.id, "${'A' + index}"), mouseX, mouseY)
+    }
+
+    private fun drawSliceWires(g: GuiGraphics, wires: List<PlottingWire>, wireSource: PlottingNode?, mouseX: Int, mouseY: Int, time: Double) {
+        wireRenderer.begin()
+        for (wire in wires) {
+            val from = port(wire.source, wire.outDir)
+            val to = port(wire.sink, wire.inDir)
+            wireRenderer.add(from, to, wire.outDir.stepX to wire.outDir.stepZ, wire.inDir.stepX to wire.inDir.stepZ,
+                wire.type, time, wire.seed, zoom, left, top, right, bottom, wire.valid, if (wire.source.layer == wire.sink.layer) 255 else 128)
+        }
+        if (wireSource != null) {
+            val x = mouseX.toDouble()
+            val y = mouseY.toDouble()
+            val target = if (canvas(x, y)) portAt(x, y)?.takeIf { it.second >= 0 } else null
+            val candidate = target?.let { PlottingWire(wireSource, it.first, it.second) }
+            val start = candidate?.outDir ?: wireSource.worldDirection(-1)
+            val end = candidate?.inDir ?: Direction.WEST
+            wireRenderer.add(port(wireSource, start), x to y, start.stepX to start.stepZ, end.stepX to end.stepZ,
+                candidate?.type ?: PlottingConnection.THINKABLE, -1.0, -1, zoom, left, top, right, bottom,
+                candidate?.valid ?: true, if (wireSource.layer == currentLayer) 255 else 128)
+        }
+        wireRenderer.draw(g, zoom)
+    }
+
+    private fun drawWireMarkers(g: GuiGraphics, wires: List<PlottingWire>) {
+        val badges = mutableMapOf<Pair<Double, Double>, MutableSet<Pair<String, Int>>>()
+        for (wire in wires) {
+            val source = wire.source
+            val sink = wire.sink
+            val atSource = source.layer == currentLayer
+            val point = if (atSource) port(source, wire.outDir) else port(sink, wire.inDir)
+            if (!canvas(point.first, point.second)) continue
+            val delta = (if (atSource) sink.layer else source.layer) - currentLayer
+            if (delta == 0) {
+                if (wire.type == PlottingConnection.ADJACENT && wire.valid) {
+                    val dx = if (wire.inDir.axis == Direction.Axis.X) 5 else 1
+                    val dz = if (wire.inDir.axis == Direction.Axis.Z) 5 else 1
+                    g.fill((point.first - dx * zoom).toInt(), (point.second - dz * zoom).toInt(),
+                        (point.first + dx * zoom).toInt() + 1, (point.second + dz * zoom).toInt() + 1, 215, 0xffe6bd6b.toInt())
+                }
+                continue
+            }
+            val vertical = wire.type == PlottingConnection.ADJACENT && abs(delta) == 1 && source.x == sink.x && source.y == sink.y
+            val text = (if (vertical) "↕" else "") + elevation(delta)
+            val color = when {
+                !wire.valid -> 0xffff7777.toInt()
+                vertical -> 0xffe6bd6b.toInt()
+                delta > 0 -> ABOVE_COLOR
+                else -> BELOW_COLOR
+            }
+            val entries = badges.getOrPut(point) { mutableSetOf() }
+            if (!entries.add(text to color)) continue
+            val x = (point.first.toInt() + 6).coerceAtMost(right - font.width(text) - 3).coerceAtLeast(left + 2)
+            val y = (point.second.toInt() - 15 + (entries.size - 1) * 11).coerceIn(top + 1, max(top + 1, bottom - 10))
+            badge(g, text, x, y, color)
+        }
+    }
+
+    private fun elevation(delta: Int) = if (delta > 0) "▲+$delta" else "▼$delta"
+
+    private fun badge(g: GuiGraphics, text: String, x: Int, y: Int, color: Int) {
+        g.pose().pushPose()
+        g.pose().translate(0.0, 0.0, 252.0)
+        g.fill(x - 1, y - 1, x + font.width(text) + 1, y + font.lineHeight, 0xe0202828.toInt())
+        g.drawString(font, text, x, y, color, false)
+        g.pose().popPose()
+    }
+
+    private fun verticalSocket(g: GuiGraphics, x: Double, y: Double, side: Direction, index: Int) {
+        val up = side == Direction.UP
+        val color = if (up) ABOVE_COLOR else BELOW_COLOR
+        g.pose().pushPose()
+        g.pose().translate(x, y, 0.0)
+        g.pose().scale(zoom.toFloat(), zoom.toFloat(), 1f)
+        g.fill(-9, -6, 9, 6, 0xff20282c.toInt())
+        g.renderOutline(-9, -6, 18, 12, color)
+        val text = (if (up) "▲" else "▼") + (if (index == -1) ">" else "${'A' + index}")
+        g.drawString(font, text, -font.width(text) / 2, -4, color, false)
+        g.pose().popPose()
+    }
+
+    private fun drawGhostLayer(g: GuiGraphics, layer: Int) {
+        val above = layer > currentLayer
+        val color = if (above) ABOVE_COLOR else BELOW_COLOR
+        val inset = if (above) 2 else -2
+        for (n in plan.nodes) {
+            if (n.layer != layer) continue
+            val (x, y) = position(n)
+            if (x + cell < left || x > right || y + cell < top || y > bottom) continue
+            g.pose().pushPose()
+            g.pose().translate(x + inset * zoom, y + inset * zoom, if (above) 240.0 else 0.0)
+            g.pose().scale(zoom.toFloat(), zoom.toFloat(), 1f)
+            g.fill(1, 1, 63, 63, (color and 0xffffff) or (if (above) 0x17000000 else 0x30000000))
+            g.renderOutline(1, 1, 62, 62, (color and 0xffffff) or 0x82000000.toInt())
+            val mark = kindSymbol(n.kind) + if (above) " +1" else " -1"
+            g.drawString(font, mark, if (above) 61 - font.width(mark) else 3, 3, color, true)
+            g.pose().popPose()
         }
     }
 
@@ -583,11 +942,6 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         }
     }
 
-    private fun model(n: PlottingNode): BlockState? = if (n.kind == PlottingKind.FUNCTION)
-        ClockworkBlocks.COMBOBULATOR.defaultState.setValue(CombobulatorBlock.FUNCTION_GROUP, n.operation.function.group)
-    else ResourceLocation.tryParse(n.device)?.takeIf { BuiltInRegistries.BLOCK.containsKey(it) }
-        ?.let { BuiltInRegistries.BLOCK.get(it).defaultBlockState() }
-
     private fun deviceName(n: PlottingNode): Component = if (n.device.isEmpty()) tr("device.generic")
         else ResourceLocation.tryParse(n.device)?.takeIf { BuiltInRegistries.BLOCK.containsKey(it) }
             ?.let { BuiltInRegistries.BLOCK.get(it).name } ?: Component.literal(n.device)
@@ -597,31 +951,37 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         dropdown?.let { return it.mouseClicked(mouseX, mouseY, button) }
         if (!canvas(mouseX, mouseY)) return super.mouseClicked(mouseX, mouseY, button)
         setFocused(null)
+        if (preview3D) {
+            if (button in 0..2) orbitButton = button
+            return true
+        }
         if (button == 1) { rightClick = mouseX to mouseY; return true }
         val hit = portAt(mouseX, mouseY)
         if (hit != null && button == 0 && placing == null) {
             val (n, index) = hit
-            if (index == -1) { wire = n.id; playing = false }
+            if (index == -1) { wire = n.id; playing = false; fileMessage = null }
             else if (wire != null) bind(n.id, index, wire)
-            else { selected = n.id; selectedInput = max(0, index); ioTab = index >= 0; rebuildPending = true }
+            else { select(n); selectedInput = index; ioTab = true }
             return true
         }
-        if (button == 2) { panning = true; wire = null; placing = null; return true }
+        if (button == 2) { panning = true; return true }
         if (button != 0) return true
         val (x, y) = grid(mouseX, mouseY)
         if (placing != null) {
             addNode(x, y, placing!!)
             return true
         }
-        selected = plan.nodes.lastOrNull { it.x == x && it.y == y }?.id
-        inspectorScroll = 0
+        select(nodeAt(x, y))
         dragging = selected
-        rebuildPending = true
         return true
     }
 
     override fun mouseDragged(mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
         if (dropdown != null || contextMenu != null) return true
+        if (preview3D && orbitButton == button) {
+            previewRenderer.drag(button, dragX, dragY)
+            return true
+        }
         rightClick?.let { (x, y) ->
             if (button == 1 && (abs(mouseX - x) > 3 || abs(mouseY - y) > 3)) {
                 rightClick = null; panning = true; wire = null; placing = null; dragging = null
@@ -636,6 +996,7 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
 
     override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (dropdown != null || contextMenu != null) return true
+        if (preview3D && orbitButton == button) { orbitButton = null; return true }
         if (button == 1) rightClick?.let { (x, y) ->
             rightClick = null
             if (canvas(mouseX, mouseY)) openContextMenu(x, y)
@@ -646,11 +1007,11 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         dragging = null
         if (id != null && canvas(mouseX, mouseY)) {
             val (x, y) = grid(mouseX, mouseY)
-            if (x in -64..64 && y in -64..64 && plan.nodes.none { it.id != id && it.x == x && it.y == y }) {
+            if (freeCell(x, y, currentLayer, id)) {
                 val n = node
                 if (n != null && (n.x != x || n.y != y)) {
                     update(id, reset = false) { it.copy(x = x, y = y) }
-                    editSound(true)
+                    editSound(true); rebuildPending = true
                 }
             }
             return true
@@ -663,11 +1024,16 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         if (rightClick != null) return true
         dropdown?.let { return it.scroll(delta) }
         if (mouseX >= guiLeft + inspector && mouseX < guiLeft + windowWidth && mouseY >= top && mouseY < bottom) {
-            inspectorScroll = (inspectorScroll - (delta * 20).toInt()).coerceIn(0, if (node == null) 0 else max(0, 314 - windowHeight))
-            rebuildPending = true
+            val next = (inspectorScroll - (delta * 20).toInt()).coerceIn(0, maxInspectorScroll())
+            if (next != inspectorScroll) { inspectorScroll = next; rebuildPending = true }
             return true
         }
         if (!canvas(mouseX, mouseY)) return super.mouseScrolled(mouseX, mouseY, delta)
+        if (hasShiftDown() && focused !is EditBox && delta != 0.0) {
+            stepLayer(if (delta > 0) 1 else -1)
+            return true
+        }
+        if (preview3D) { previewRenderer.scroll(delta); return true }
         val next = (zoom * 1.15.pow(delta)).coerceIn(0.1, 1.6)
         panX = mouseX - left - (mouseX - left - panX) * next / zoom
         panY = mouseY - top - (mouseY - top - panY) * next / zoom
@@ -680,6 +1046,10 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
         if (rightClick != null && keyCode == GLFW.GLFW_KEY_ESCAPE) { rightClick = null; return true }
         dropdown?.let { return it.keyPressed(keyCode, scanCode, modifiers) }
         if (focused !is EditBox) {
+            when (keyCode) {
+                GLFW.GLFW_KEY_PAGE_UP, GLFW.GLFW_KEY_RIGHT_BRACKET -> { stepLayer(1); return true }
+                GLFW.GLFW_KEY_PAGE_DOWN, GLFW.GLFW_KEY_LEFT_BRACKET -> { stepLayer(-1); return true }
+            }
             if (keyCode == GLFW.GLFW_KEY_DELETE) { removeSelected(); return true }
             if (hasControlDown() && keyCode == GLFW.GLFW_KEY_Z) { history(undo, redo); return true }
             if (hasControlDown() && keyCode == GLFW.GLFW_KEY_Y) { history(redo, undo); return true }
@@ -772,6 +1142,16 @@ class PlottingTableScreen(private val be: PlottingTableBlockEntity) : AbstractSi
     private fun functionName(n: PlottingNode) = Component.translatable("gui.vs_clockwork.combobulator.function.${n.operation.function.name.lowercase()}")
 
     companion object {
+        private val LABEL_COLOR = 0xffe1d8be.toInt()
+        private val ABOVE_COLOR = 0xffedbf7c.toInt()
+        private val BELOW_COLOR = 0xff93b9e5.toInt()
+        private fun kindSymbol(kind: PlottingKind) = when (kind) {
+            PlottingKind.FUNCTION -> "ƒ"
+            PlottingKind.CONSTANT -> "#"
+            PlottingKind.INPUT -> "I"
+            PlottingKind.OUTPUT -> "O"
+            PlottingKind.RELAY -> "⇄"
+        }
         private val ITEM_FRAME_BACK = ResourceLocation("minecraft", "textures/block/item_frame.png")
         private val ITEM_FRAME_WOOD = ResourceLocation("minecraft", "textures/block/birch_planks.png")
         private val BACKGROUND = ResourceLocation("vs_clockwork", "textures/gui/plotting_table.png")
