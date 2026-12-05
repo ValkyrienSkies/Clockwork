@@ -9,7 +9,7 @@ import org.valkyrienskies.core.api.bodies.properties.BodyKinematics
 
 @OptIn(VsBeta::class)
 internal object GooBouncePhysics {
-    const val MIN_IMPACT_SPEED = 0.5
+    const val MIN_IMPACT_SPEED = 1.5
 
     fun pointVelocity(point: Vector3dc, current: BodyKinematics?, sample: BodyKinematics? = current): Vector3d {
         if (current == null || sample == null) return Vector3d()

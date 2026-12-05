@@ -7,6 +7,9 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import net.minecraft.util.Mth
+import net.minecraft.world.level.ChunkPos
+import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.chunk.LevelChunk
 import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.valkyrienskies.clockwork.ClockworkBlocks
@@ -22,6 +25,7 @@ import org.valkyrienskies.core.api.world.PhysLevel
 import org.valkyrienskies.core.internal.world.VsiPhysLevel
 import org.valkyrienskies.mod.api.vsApi
 import org.valkyrienskies.mod.common.dimensionId
+import org.valkyrienskies.mod.common.isChunkInShipyard
 import org.valkyrienskies.mod.common.shipObjectWorld
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -33,7 +37,18 @@ internal object GooBlockController {
     private val dimensions = ConcurrentHashMap<String, Dimension>()
     private var persistentContacts: RegisteredListener? = null
 
+    private class ChunkEntry(val instance: LevelChunk) {
+        val blocks = HashSet<Long>()
+        var lastActiveTick = Long.MIN_VALUE
+    }
+
     private class Dimension(@Volatile var groundId: Long?) {
+        private val terrainChunks = HashMap<Long, ChunkEntry>()
+        val shipChunks = HashMap<Long, ChunkEntry>()
+
+        fun chunksAt(level: ServerLevel, x: Int, z: Int) =
+            if (level.isChunkInShipyard(x, z)) shipChunks else terrainChunks
+
         val blocks = ConcurrentHashMap.newKeySet<Long>()
         val impacts = ConcurrentLinkedQueue<Impact>()
 
@@ -59,16 +74,68 @@ internal object GooBlockController {
     private data class Impact(val point: Vector3dc, val speed: Double)
 
     @OptIn(GameTickOnly::class)
-    fun register(level: ServerLevel, pos: BlockPos) {
-        val state = dimensions.computeIfAbsent(level.dimensionId) { Dimension(level.shipObjectWorld.dimensionToGroundBodyIdImmutable[it]) }
-        if (state.blocks.add(pos.asLong()) && persistentContacts == null) {
-            persistentContacts = vsApi.collisionPersistEvent.on(::onCollision)
-        }
+    private fun dimension(level: ServerLevel) = dimensions.computeIfAbsent(level.dimensionId) {
+        Dimension(level.shipObjectWorld.dimensionToGroundBodyIdImmutable[it])
     }
 
-    fun remove(level: ServerLevel, pos: BlockPos) {
-        val blocks = dimensions[level.dimensionId]?.blocks ?: return
-        if (blocks.remove(pos.asLong()) && blocks.isEmpty() && dimensions.values.all { it.blocks.isEmpty() }) {
+    fun chunkLoaded(level: ServerLevel, chunk: LevelChunk, loaded: Boolean) {
+        val state = dimension(level)
+        val index = state.chunksAt(level, chunk.pos.x, chunk.pos.z)
+        val key = chunk.pos.toLong()
+        val previous = index[key]
+        if (!loaded && previous?.instance !== chunk) return
+
+        val entry = if (loaded) scanChunk(chunk) else null
+        if (entry == null) index.remove(key) else index[key] = entry
+        val blocks = entry?.blocks.orEmpty()
+        if (blocks.isEmpty() && previous?.blocks.isNullOrEmpty()) return
+        state.blocks.addAll(blocks)
+        for (pos in previous?.blocks.orEmpty()) {
+            if (pos !in blocks) state.blocks.remove(pos)
+        }
+        updatePersistentContacts(state)
+    }
+
+    private fun scanChunk(chunk: LevelChunk): ChunkEntry {
+        val entry = ChunkEntry(chunk)
+        val minX = chunk.pos.minBlockX
+        val minZ = chunk.pos.minBlockZ
+        for ((sectionIndex, section) in chunk.sections.withIndex()) {
+            if (!section.maybeHas { it.block is GooBlock }) continue
+            val baseY = chunk.getSectionYFromSectionIndex(sectionIndex) shl 4
+            for (y in 0..15) for (z in 0..15) for (x in 0..15) {
+                if (section.getBlockState(x, y, z).block is GooBlock)
+                    entry.blocks.add(BlockPos.asLong(minX + x, baseY + y, minZ + z))
+            }
+        }
+        return entry
+    }
+
+    fun blockChanged(level: ServerLevel, pos: BlockPos, state: BlockState) {
+        val dimension = dimension(level)
+        val x = pos.x shr 4
+        val z = pos.z shr 4
+        val entry = dimension.chunksAt(level, x, z)[ChunkPos.asLong(x, z)]
+        if (entry == null) {
+            if (state.block is GooBlock) level.chunkSource.getChunkNow(x, z)?.let { chunkLoaded(level, it, true) }
+            return
+        }
+        if (entry.instance.getBlockState(pos).block !== state.block) return
+        val key = pos.asLong()
+        if (state.block is GooBlock) {
+            if (!entry.blocks.add(key)) return
+            dimension.blocks.add(key)
+        } else {
+            if (!entry.blocks.remove(key)) return
+            dimension.blocks.remove(key)
+        }
+        updatePersistentContacts(dimension)
+    }
+
+    private fun updatePersistentContacts(state: Dimension) {
+        if (state.blocks.isNotEmpty()) {
+            if (persistentContacts == null) persistentContacts = vsApi.collisionPersistEvent.on(::onCollision)
+        } else if (persistentContacts != null && dimensions.values.all { it.blocks.isEmpty() }) {
             stopPersistentContacts()
         }
     }
@@ -198,7 +265,22 @@ internal object GooBlockController {
 
     @OptIn(GameTickOnly::class)
     fun tick(level: ServerLevel) {
-        val state = dimensions[level.dimensionId] ?: return
+        val state = dimension(level)
+        for (ship in level.shipObjectWorld.loadedShips) {
+            if (ship.chunkClaimDimension != level.dimensionId) continue
+            ship.activeChunksSet.forEach { x, z ->
+                val chunk = level.chunkSource.getChunkNow(x, z) ?: return@forEach
+                val key = ChunkPos.asLong(x, z)
+                if (state.shipChunks[key]?.instance !== chunk) chunkLoaded(level, chunk, true)
+                state.shipChunks[key]?.lastActiveTick = level.gameTime
+            }
+        }
+        val removed = state.shipChunks.values.removeIf { entry ->
+            if (entry.lastActiveTick == level.gameTime) return@removeIf false
+            state.blocks.removeAll(entry.blocks)
+            true
+        }
+        if (removed) updatePersistentContacts(state)
         if (state.blocks.isEmpty() && state.impacts.isEmpty()) return
         state.groundId = level.shipObjectWorld.dimensionToGroundBodyIdImmutable[level.dimensionId]
         while (true) {

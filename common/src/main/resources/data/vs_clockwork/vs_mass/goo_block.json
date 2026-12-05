@@ -3,6 +3,6 @@
     "block": "vs_clockwork:goo_block",
     "mass": 500,
     "friction": 0.8,
-    "elasticity": 1.0
+    "elasticity": 0.0
   }
 ]
