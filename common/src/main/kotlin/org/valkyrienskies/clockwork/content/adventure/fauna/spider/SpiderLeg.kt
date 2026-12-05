@@ -23,11 +23,15 @@ internal enum class SpiderLeg(val side: Int, val row: Int, val tripod: Int) {
     companion object {
         const val SEGMENTS = 4
         const val RIDE_HEIGHT = 2.20
-        private const val FEMUR = 1.30
-        private const val TIBIA = 2.40
+        const val FEMUR = 1.30
+        const val TIBIA = 2.40
         const val REACH = FEMUR + TIBIA
 
         fun center(pos: BlockPos) = Vector3d(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
+
+        fun clampReach(hip: Vector3dc, toe: Vector3d, limit: Double) {
+            if (hip.distanceSquared(toe) > limit * limit) toe.sub(hip).normalize(limit).add(hip)
+        }
 
         fun segmentCenter(index: Int, hip: Vector3dc, knee: Vector3dc, toe: Vector3dc): Vector3dc = when (index) {
             0 -> knee
@@ -43,6 +47,8 @@ internal enum class SpiderLeg(val side: Int, val row: Int, val tripod: Int) {
             if (length < 1e-6) return Vector3d(hip)
             axis.div(length)
             val pole = Vector3d(up).fma(0.65, outward)
+            val tipped = ((0.25 - up.y()) / 0.5).coerceIn(0.0, 1.0)
+            if (tipped > 0.0) pole.lerp(Vector3d(outward).mul(1.15).add(0.0, 0.55, 0.0), tipped)
             pole.fma(-pole.dot(axis), axis)
             if (pole.lengthSquared() < 1e-8) {
                 pole.set(if (abs(axis.x) < 0.8) 1.0 else 0.0, 0.0, if (abs(axis.x) < 0.8) 0.0 else 1.0)
@@ -52,7 +58,14 @@ internal enum class SpiderLeg(val side: Int, val row: Int, val tripod: Int) {
             val b = TIBIA * scale
             val d = length.coerceIn(b - a, b + a)
             val along = (a * a - b * b + d * d) / (2.0 * d)
-            return Vector3d(hip).fma(along, axis).fma(sqrt(maxOf(0.0, a * a - along * along)), pole.normalize())
+            val bend = Vector3d(axis).mul(along).fma(sqrt(maxOf(0.0, a * a - along * along)), pole.normalize())
+            if (tipped > 0.0 && length < b) {
+                val lift = (1.4 - (toe.y() - hip.y()) / scale).coerceIn(0.2, 1.4)
+                val folded = Vector3d(outward).add(0.0, lift, 0.0).normalize(a)
+                // A fully extended tibia would drive the knee under the core on the return stroke.
+                if (folded.dot(axis) > along) bend.lerp(folded, tipped * ((b - length) / (0.65 * scale)).coerceIn(0.0, 1.0))
+            }
+            return bend.add(hip)
         }
     }
 }

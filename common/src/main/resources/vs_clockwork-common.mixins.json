@@ -110,6 +110,7 @@
     "content.gravitron.MixinLocalPlayer",
     "content.wanderwand.MixinLivingEntity",
     "content.wanderwand.MixinMinecraft",
+    "content.spider.MixinSpiderLegPassThrough",
     "content.wanderwand.MixinPlayerSkyhookRenderer",
     "content.flap_bearing.MixinLinkedControllerClientHandler",
     "content.flap_bearing.MixinLinkedControllerItem",

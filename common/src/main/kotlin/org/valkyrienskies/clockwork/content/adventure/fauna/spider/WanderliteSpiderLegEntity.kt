@@ -23,6 +23,7 @@ import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 class WanderliteSpiderLegEntity(type: EntityType<*>, level: Level) : Entity(type, level) {
     init {
         isNoGravity = true
+        blocksBuilding = false
     }
 
     internal val corePos: BlockPos get() = entityData.get(CORE)

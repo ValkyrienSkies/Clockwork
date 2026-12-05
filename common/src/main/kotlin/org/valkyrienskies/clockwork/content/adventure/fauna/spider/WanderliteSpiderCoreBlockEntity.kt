@@ -289,7 +289,9 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
             val growth = if (leg.regrowAt == 0L) 1f else (1.0 - (leg.regrowAt - world.gameTime) / growTicks).coerceIn(0.0, 0.999).toFloat()
             val hip = ship.shipToWorld.transformPosition(slot.hip(blockPos, facing))
             val outward = ship.kinematics.rotation.transform(slot.stance(facing))
-            val toe = pose?.feet?.get(slot.ordinal) ?: Vector3d(center).fma(scale, outward).fma(-SpiderLeg.RIDE_HEIGHT * scale, up)
+            val toe = pose?.feet?.get(slot.ordinal)?.let { Vector3d(it) }
+                ?: Vector3d(center).fma(scale, outward).fma(-SpiderLeg.RIDE_HEIGHT * scale, up)
+            SpiderLeg.clampReach(hip, toe, SpiderLeg.REACH * scale * 0.995)
             val knee = SpiderLeg.knee(hip, toe, outward.normalize(), up, scale)
             val load = pose?.strain ?: 0.0
             for (segment in leg.segments.indices) {

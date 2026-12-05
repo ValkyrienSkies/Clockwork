@@ -17,7 +17,6 @@ import org.valkyrienskies.clockwork.ClockworkMod
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import java.util.EnumSet
-import kotlin.math.cos
 import kotlin.math.sin
 
 internal fun spiderBox(u: Int, v: Int, x: Number, y: Number, z: Number, width: Number, height: Number, depth: Number) =
@@ -47,11 +46,12 @@ class WanderliteSpiderLegRenderer(context: EntityRendererProvider.Context) : Ent
         val hip = transform.shipToWorld.transformPosition(slot.hip(entity.corePos, entity.facing))
         val outward = transform.shipToWorldRotation.transform(slot.stance(entity.facing)).normalize()
         val toe = entity.renderFoot(partialTick)
+        SpiderLeg.clampReach(hip, toe, SpiderLeg.REACH * scale * 0.995)
         val up = transform.shipToWorldRotation.transform(Vector3d(0.0, 1.0, 0.0))
-        val knee = SpiderLeg.knee(hip, toe, outward, up, scale)
         val strain = ((entity.strain - 0.75) / 0.5).coerceIn(0.0, 1.0)
         val clock = (entity.level().gameTime % 10000 + partialTick + slot.ordinal * 1.3) * 2.43
-        knee.fma(strain * sin(clock) * 0.085 * scale, outward).add(0.0, strain * cos(clock * 1.3) * 0.055 * scale, 0.0)
+        outward.rotateAxis(strain * sin(clock) * 0.12, up.x, up.y, up.z)
+        val knee = SpiderLeg.knee(hip, toe, outward, up, scale)
         val growth = entity.growth.toDouble()
         hip.lerp(knee, growth, knee)
         hip.lerp(toe, growth, toe)
@@ -63,22 +63,22 @@ class WanderliteSpiderLegRenderer(context: EntityRendererProvider.Context) : Ent
         ms.translate(hip.x - origin.x, hip.y - origin.y, hip.z - origin.z)
         val kneeLocal = knee.sub(hip)
         val toeLocal = toe.sub(hip)
-        segment(ms, vertices, femur, kneeLocal, width, light, overlay)
+        segment(ms, vertices, femur, kneeLocal, SpiderLeg.FEMUR * scale * growth, width, light, overlay)
         joint(ms, vertices, width, light, overlay)
         ms.translate(kneeLocal.x, kneeLocal.y, kneeLocal.z)
-        segment(ms, vertices, tibia, toeLocal.sub(kneeLocal), width, light, overlay)
+        segment(ms, vertices, tibia, toeLocal.sub(kneeLocal), SpiderLeg.TIBIA * scale * growth, width, light, overlay)
         joint(ms, vertices, width, light, overlay)
         ms.popPose()
     }
 
     private fun segment(ms: PoseStack, vertices: VertexConsumer, shell: List<ModelPart.Cube>, delta: Vector3d,
-                        width: Float, light: Int, overlay: Int) {
+                        maxLength: Double, width: Float, light: Int, overlay: Int) {
         val length = delta.length()
         if (length < 1e-5) return
         val axis = delta.div(length, Vector3d())
         ms.pushPose()
         ms.mulPose(Quaternionf().rotationTo(0f, 1f, 0f, axis.x.toFloat(), axis.y.toFloat(), axis.z.toFloat()))
-        ms.scale(width, length.toFloat(), width)
+        ms.scale(width, minOf(length, maxLength).toFloat(), width)
         for (part in shell) part.compile(ms.last(), vertices, light, overlay, 1f, 1f, 1f, 1f)
         ms.popPose()
     }
