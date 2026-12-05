@@ -48,6 +48,7 @@ import org.valkyrienskies.clockwork.content.logistics.gas.pump.OzoniteGeneratorA
 import org.valkyrienskies.clockwork.content.curiosities.meteor.MeteorStorm
 import org.valkyrienskies.clockwork.content.curiosities.spring.SpringBendingController
 import org.valkyrienskies.clockwork.content.events.CollisionSoundEffectHandler
+import org.valkyrienskies.clockwork.content.physicalities.goo.GooBlockController
 import org.valkyrienskies.clockwork.content.schematics.VdexBlueprintLibrary
 import org.valkyrienskies.clockwork.content.schematics.VdexConstruction
 import org.valkyrienskies.clockwork.content.curiosities.tools.gravitron.GravitronFrozenShip
@@ -191,6 +192,7 @@ object ClockworkMod {
             Magnetism.clear()
             WheelContacts.clear()
             GripPadController.clear()
+            GooBlockController.clear()
             HarpoonProjectiles.clear()
             GatemakyrServer.clear()
             BalloonPocketGasEffects.clear()
@@ -200,6 +202,7 @@ object ClockworkMod {
             GatemakyrServer.tick(it)
             Magnetism.tick(it)
             WheelContacts.tick(it)
+            GooBlockController.tick(it)
             VdexBlueprintLibrary.tick(it)
             HingeLinks.get(it).tick(it)
             DrivingControlLinks.get(it).finishRemovals()
@@ -234,6 +237,7 @@ object ClockworkMod {
         })
 
         vsApi.collisionStartEvent.on(CollisionSoundEffectHandler::onCollide)
+        vsApi.collisionStartEvent.on(GooBlockController::onCollision)
         vsApi.collisionStartEvent.on(MeteorStorm::onCollision)
 
         vsApi.physTickEvent.on {
@@ -241,6 +245,7 @@ object ClockworkMod {
             Magnetism.physicsTick(it.world)
             WheelContacts.physicsTick(it.world)
             GripPadController.tick(it.world, it.delta)
+            GooBlockController.physicsTick(it.world, it.delta)
             AeronautContactTelemetry.tick(it.world)
             SpringBendingController.tick(it.world)
             val temp = mutableListOf<Pair<DimensionId, (PhysLevel, Double, () -> Unit) -> Unit>>()

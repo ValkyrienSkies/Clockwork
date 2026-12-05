@@ -680,6 +680,8 @@
   "block.vs_clockwork.intake": "Intake",
   "item.vs_clockwork.intake": "Intake",
   "block.vs_clockwork.goo_block": "Block of Goo",
+  "block.vs_clockwork.goo_block.tooltip": "BLOCK OF GOO",
+  "block.vs_clockwork.goo_block.tooltip.summary": "Makes ships _bounce_ on impact. Hitting a corner can send a ship _spinning_. Sneak to land on goo without bouncing.",
   "item.vs_clockwork.goo_block": "Block of Goo",
   "block.vs_clockwork.slicker": "Slicker",
   "item.vs_clockwork.slicker": "Slicker",
