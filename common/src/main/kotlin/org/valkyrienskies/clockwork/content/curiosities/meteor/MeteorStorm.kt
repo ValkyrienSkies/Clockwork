@@ -401,12 +401,14 @@ object MeteorStorm {
         state.getDestroySpeed(level, pos) < 0f || state.block.explosionResistance >= 600f ||
             state.hasBlockEntity() || level.getBlockEntity(pos) != null
 
-    private fun surfaceNear(level: ServerLevel, x: Int, z: Int, nearY: Int, pos: BlockPos.MutableBlockPos): Int? {
+    private fun surfaceNear(level: ServerLevel, x: Int, z: Int, nearY: Int, pos: BlockPos.MutableBlockPos,
+                            useHeightmapFallback: Boolean = false): Int? {
         if (!level.hasChunk(x shr 4, z shr 4) || !level.worldBorder.isWithinBounds(x + 0.5, z + 0.5)) return null
-        val low = maxOf(nearY - 7, level.minBuildHeight)
+        val low = maxOf(nearY - 10, level.minBuildHeight)
         val top = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1
+        val fallback = top.takeIf { useHeightmapFallback && it >= level.minBuildHeight }
         val high = minOf(top, nearY + 5, level.maxBuildHeight - 1)
-        if (high < low) return null
+        if (high < low) return fallback
         var aboveSolid = level.getBlockState(pos.set(x, high + 1, z)).blocksMotion()
         var nearest: Int? = null
         for (y in high downTo low) {
@@ -417,7 +419,7 @@ object MeteorStorm {
             }
             aboveSolid = solid
         }
-        return nearest
+        return nearest ?: fallback
     }
 
     private fun carveCrater(level: ServerLevel, center: Vec3, radius: Double) {
@@ -512,18 +514,21 @@ object MeteorStorm {
         val cornerZ = centerZ - depth / 2
         val pos = BlockPos.MutableBlockPos()
         val nearY = floor(impact.y - 0.01).toInt()
-        var surfaceSum = 0
-        var surfaceSamples = 0
-        for (dx in -1..1) for (dz in -1..1) {
-            val surface = surfaceNear(level, centerX + dx, centerZ + dz, nearY, pos) ?: continue
-            surfaceSum += surface
-            surfaceSamples++
+        val surfaces = ArrayList<Int>(25)
+        for (x in maxOf(cornerX, centerX - 2)..minOf(cornerX + width - 1, centerX + 2)) {
+            for (z in maxOf(cornerZ, centerZ - 2)..minOf(cornerZ + depth - 1, centerZ + 2)) {
+                val surface = surfaceNear(level, x, z, nearY, pos, useHeightmapFallback = true) ?: continue
+                surfaces.add(surface)
+            }
         }
-        val minBottom = level.minBuildHeight + 5
+        val minBottom = level.minBuildHeight
         val maxBottom = level.maxBuildHeight - 2 - (height - 1)
-        if (surfaceSamples == 0 || minBottom > maxBottom) return null
-        val targetBase = (surfaceSum / surfaceSamples).coerceIn(minBottom, maxBottom)
-        for (base in targetBase..minOf(targetBase + height, maxBottom)) {
+        if (surfaces.isEmpty() || minBottom > maxBottom) return null
+        surfaces.sort()
+        val floorY = surfaces[(surfaces.size - 1) / 4]
+        val embed = if (config.enableCraters) (height / 5).coerceIn(1, 2) else 0
+        val targetBase = (floorY - embed).coerceIn(minBottom, maxBottom)
+        for (base in targetBase..minOf(floorY + 1, maxBottom)) {
             var blocked = false
             for (block in blocks) {
                 val x = block.x - min.x

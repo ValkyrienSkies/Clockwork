@@ -18,6 +18,7 @@ import net.minecraft.core.Direction
 import net.minecraft.core.particles.BlockParticleOption
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.util.Mth
 import net.minecraft.util.RandomSource
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.Block
@@ -32,6 +33,7 @@ import org.joml.primitives.AABBic
 import org.valkyrienskies.clockwork.ClockworkBlocks
 import org.valkyrienskies.clockwork.ClockworkMod
 import org.valkyrienskies.clockwork.ClockworkRenderTypes
+import org.valkyrienskies.clockwork.ClockworkShaders
 import org.valkyrienskies.clockwork.util.render.ShaderPackCompat
 import org.valkyrienskies.core.api.bodies.properties.BodyTransform
 import org.valkyrienskies.core.api.ships.ClientShip
@@ -47,18 +49,19 @@ object MeteorRenderer {
     private const val WAKE_DISTANCE_SQUARED = 384.0 * 384.0
     private const val IMPACT_TICKS = 24
     private const val RING_SEGMENTS = 48
+    private const val TRAIL_SIDES = 8
+    private const val STAR_SEGMENTS = 9
 
     private val heatShieldModelLocation = ModelResourceLocation(ResourceLocation(ClockworkMod.MOD_ID, "misc/heat_shield"), "")
-    private val meteorTrailModelLocation = ModelResourceLocation(ResourceLocation(ClockworkMod.MOD_ID, "misc/meteor_trail"), "")
     private val directions = Direction.values()
     private val allFaces = (1 shl directions.size) - 1
     private val quadRandom = RandomSource.create(42L)
     private var shieldModel: BakedModel? = null
     private val shieldQuads = ArrayList<SurfaceQuad>()
-    private val trailQuads = ArrayList<SurfaceQuad>()
     private val activeMeteorIds = LongOpenHashSet()
     private val meteors = Long2ObjectOpenHashMap<MeteorVfxState>()
     private val impacts = ArrayList<ImpactShockwave>()
+    private val shootingStars = ArrayList<ShootingStar>()
     private var trackedLevel: ClientLevel? = null
     private var showerActive = false
     private var nextShootingStar = 0L
@@ -73,6 +76,23 @@ object MeteorRenderer {
     private val normalScratch = Vector3f()
     private val ringX = FloatArray(RING_SEGMENTS + 1) { cos(it * (2.0 * PI / RING_SEGMENTS)).toFloat() }
     private val ringZ = FloatArray(RING_SEGMENTS + 1) { sin(it * (2.0 * PI / RING_SEGMENTS)).toFloat() }
+    private val trailX = FloatArray(TRAIL_SIDES) { cos(it * (2.0 * PI / TRAIL_SIDES)).toFloat() }
+    private val trailZ = FloatArray(TRAIL_SIDES) { sin(it * (2.0 * PI / TRAIL_SIDES)).toFloat() }
+    private val trailSideWidth = 2f * sin(PI / TRAIL_SIDES).toFloat()
+    private val trailColors = arrayOf(
+        Vector3f(0.39f, 0.06f, 0.93f), Vector3f(0.84f, 0.08f, 0.72f),
+        Vector3f(1f, 0.29f, 0.04f), Vector3f(1f, 0.60f, 0.13f), Vector3f(1f, 0.95f, 0.74f)
+    )
+    private val starTailColor = Vector3f(0.72f, 0.13f, 0.98f)
+    private val starAmber = Vector3f(1f, 0.50f, 0.11f)
+    private val starHeadColor = Vector3f(1f, 0.96f, 0.82f)
+    private val starColors = Array(STAR_SEGMENTS + 1) {
+        val t = 2f * it / STAR_SEGMENTS
+        if (t < 1f) Vector3f(starTailColor).lerp(starAmber, t) else Vector3f(starAmber).lerp(starHeadColor, t - 1f)
+    }
+    private val starPoints = Array(STAR_SEGMENTS + 1) { Vector3f() }
+    private val starSides = Array(STAR_SEGMENTS + 1) { Vector3f() }
+    private val starTangent = Vector3f()
 
     private class MeteorVfxState {
         val bounds = AABBi()
@@ -92,7 +112,7 @@ object MeteorRenderer {
         var radius = 0.5
     }
 
-    private class SurfaceQuad(quad: BakedQuad, x: Float, y: Float, z: Float, outset: Float, localUv: Boolean) {
+    private class SurfaceQuad(quad: BakedQuad, x: Float, y: Float, z: Float, outset: Float) {
         val face = quad.direction
         val vertices = FloatArray(4 * 5)
         val phase: Float
@@ -107,13 +127,11 @@ object MeteorRenderer {
                 val px = x + Float.fromBits(data[src]) + face.stepX * outset
                 val py = y + Float.fromBits(data[src + 1]) + face.stepY * outset
                 val pz = z + Float.fromBits(data[src + 2]) + face.stepZ * outset
-                val u = Float.fromBits(data[src + 4])
-                val v = Float.fromBits(data[src + 5])
                 vertices[dst] = px
                 vertices[dst + 1] = py
                 vertices[dst + 2] = pz
-                vertices[dst + 3] = if (localUv) quad.sprite.getUOffset(u) / 16f else u
-                vertices[dst + 4] = if (localUv) quad.sprite.getVOffset(v) / 16f else v
+                vertices[dst + 3] = Float.fromBits(data[src + 4])
+                vertices[dst + 4] = Float.fromBits(data[src + 5])
                 phaseSum += px * 0.73f + py * 1.17f + pz * 1.91f
             }
             phase = phaseSum * 0.25f
@@ -122,12 +140,15 @@ object MeteorRenderer {
 
     private class ImpactShockwave(val x: Double, val y: Double, val z: Double, val radius: Float, val strength: Float, val born: Long)
 
+    private class ShootingStar(val start: Vector3f, val tangent: Vector3f, val travel: Float, val born: Long, val duration: Int)
+
     fun resetForLevel(level: ClientLevel?) {
         if (trackedLevel === level) return
         trackedLevel = level
         activeMeteorIds.clear()
         meteors.clear()
         impacts.clear()
+        shootingStars.clear()
         showerActive = false
         nextShootingStar = 0L
     }
@@ -147,6 +168,7 @@ object MeteorRenderer {
         val level = Minecraft.getInstance().level ?: return
         resetForLevel(level)
         if (active && !showerActive) nextShootingStar = level.gameTime + 8 + level.random.nextInt(11)
+        if (!active) shootingStars.removeIf { it.born > level.gameTime }
         showerActive = active
     }
 
@@ -156,9 +178,10 @@ object MeteorRenderer {
         if (mc.isPaused) return
         val now = level.gameTime
         if (impacts.isNotEmpty()) impacts.removeIf { now - it.born >= IMPACT_TICKS }
+        if (shootingStars.isNotEmpty()) shootingStars.removeIf { now - it.born >= it.duration }
         if (showerActive && now >= nextShootingStar) {
             spawnShootingStar(level)
-            nextShootingStar = now + 8 + level.random.nextInt(11)
+            nextShootingStar = now + 18 + level.random.nextInt(25)
         }
         if (activeMeteorIds.isEmpty()) return
 
@@ -198,10 +221,7 @@ object MeteorRenderer {
         if (shieldModel === model) return
         shieldModel = model
         shieldQuads.clear()
-        trailQuads.clear()
         cacheQuads(shieldQuads, model, null, 42L, allFaces, -0.5f, 0f, -0.5f)
-        cacheQuads(trailQuads, mc.modelManager.getModel(meteorTrailModelLocation), null, 42L, allFaces,
-            -0.5f, 2f / 16f, -0.5f, localUv = true)
         for (state in meteors.values) {
             state.quads.clear()
             state.retryAt = 0L
@@ -247,7 +267,7 @@ object MeteorRenderer {
     }
 
     private fun cacheQuads(output: MutableList<SurfaceQuad>, model: BakedModel, block: BlockState?, seed: Long,
-                           exposed: Int, x: Float, y: Float, z: Float, localUv: Boolean = false) {
+                           exposed: Int, x: Float, y: Float, z: Float) {
         val outset = if (block == null) 0f else 0.006f
         for (i in 0..directions.size) {
             val face = directions.getOrNull(i)
@@ -255,7 +275,7 @@ object MeteorRenderer {
             quadRandom.setSeed(seed)
             for (quad in model.getQuads(block, face, quadRandom)) {
                 if (face == null && (exposed and (1 shl quad.direction.ordinal)) == 0) continue
-                output.add(SurfaceQuad(quad, x, y, z, outset, localUv))
+                output.add(SurfaceQuad(quad, x, y, z, outset))
             }
         }
     }
@@ -318,7 +338,7 @@ object MeteorRenderer {
         transform.rotation.transformInverse(renderDirection, localDirection)
         val nose = localDirection.mul(state.scaledExtents).length().coerceAtLeast(0.5)
         ms.mulPose(rotation.rotationTo(0f, -1f, 0f, renderDirection.x.toFloat(), renderDirection.y.toFloat(), renderDirection.z.toFloat()))
-        renderMeteorTrail(ms, bufferSource, state.radius, intensity, shaderPack)
+        renderMeteorTrail(ms.last().pose(), bufferSource, ship.id, state.radius.toFloat(), time, intensity, shaderPack)
         renderHeatShield(ms, bufferSource, state.radius, nose, time, intensity, shaderPack)
         ms.popPose()
     }
@@ -345,23 +365,58 @@ object MeteorRenderer {
         buffers.endBatch(type)
     }
 
-    private fun renderMeteorTrail(ms: PoseStack, buffers: MultiBufferSource.BufferSource, radius: Double,
-                                  intensity: Float, shaderPack: Boolean) {
-        val type = ClockworkRenderTypes.meteorTrailType(shaderPack)
-        val consumer = buffers.getBuffer(type)
-        val width = (radius * (1.45 + 0.65 * intensity)).toFloat()
-        val length = (radius * (2.5 + 5.5 * intensity)).toFloat()
-        ms.pushPose()
-        ms.translate(0.0, radius * 0.45, 0.0)
-        ms.scale(width, length, width)
-        for (i in trailQuads.indices) {
-            forEachVertex(ms.last(), trailQuads[i]) { vertex, normal, u, v ->
-                consumer.vertex(vertex.x, vertex.y, vertex.z, 0.7f + 0.3f * v, 0.15f + 0.65f * v, 1f - 0.5f * v,
-                    intensity, u, v, OverlayTexture.NO_OVERLAY, LightTexture.FULL_BRIGHT, normal.x, normal.y, normal.z)
+    private fun renderMeteorTrail(pose: Matrix4f, buffers: MultiBufferSource.BufferSource, shipId: Long, radius: Float,
+                                  time: Double, intensity: Float, shaderPack: Boolean) {
+        val fallback = shaderPack || ClockworkShaders.thrusterPlume == null || ClockworkShaders.thrusterPlumeGlow == null
+        val shipSeed = (shipId xor (shipId ushr 32)).toInt() and 255
+        val phase = time * 0.29 + shipSeed * 2.4
+        val width = radius * (0.86f + 0.30f * intensity)
+        val length = radius * (2.8f + 6.4f * intensity)
+
+        fun sleeves(consumer: VertexConsumer, passAlpha: Float) {
+            for (layer in trailColors.indices) {
+                val color = trailColors[layer]
+                val base = width * (1f - 0.165f * layer)
+                val reach = 0.44f + 0.14f * layer
+                val sleeveLength = length * reach
+                val start = radius * (-0.15f + 0.10f * layer)
+                val end = start + sleeveLength * (1f + 0.045f * sin(phase * 1.67 + layer).toFloat())
+                val baseRadius = base * (1f + 0.025f * sin(phase + 0.75 * layer).toFloat())
+                val tipRadius = baseRadius * (1f - 0.95f * reach)
+                val alpha = intensity * (0.23f + 0.08f * layer) * passAlpha
+                val cellsAcross = (base * trailSideWidth * 4.5f).coerceIn(6f, 32f)
+                val cellsAlong = (sleeveLength * 3.5f).coerceIn(16f, 96f)
+                val uv2x = (cellsAcross * 16f).toInt()
+                val uv2y = (cellsAlong * 16f).toInt()
+
+                for (i in 0 until TRAIL_SIDES) {
+                    val next = (i + 1) % TRAIL_SIDES
+                    val seedBlock = (shipSeed + i * 7) * 5 + layer
+                    val face = seedBlock * 4 + i % 4
+                    fun point(corner: Int, r: Float, y: Float, u: Float, v: Float) {
+                        val opacity = if (fallback) alpha * (1f - v) else alpha
+                        val vertex = consumer.vertex(pose, trailX[corner] * r, y, trailZ[corner] * r)
+                            .color(color.x, color.y, color.z, opacity)
+                        if (fallback) vertex.uv(0.5f, 0.5f).endVertex()
+                        else vertex.uv(2f * face + u, v).uv2(uv2x, uv2y).endVertex()
+                    }
+                    point(i, baseRadius, start, 0f, 0f)
+                    point(i, tipRadius, end, 0f, 1f)
+                    point(next, tipRadius, end, 1f, 1f)
+                    point(next, baseRadius, start, 1f, 0f)
+                }
             }
         }
-        ms.popPose()
-        buffers.endBatch(type)
+
+        if (fallback) {
+            sleeves(ClockworkRenderTypes.softEnergyBuffer(buffers), 1f)
+            buffers.endBatch(ClockworkRenderTypes.softEnergyType())
+        } else {
+            sleeves(buffers.getBuffer(ClockworkRenderTypes.THRUSTER_PLUME), 1f)
+            buffers.endBatch(ClockworkRenderTypes.THRUSTER_PLUME)
+            sleeves(buffers.getBuffer(ClockworkRenderTypes.THRUSTER_PLUME_GLOW), 0.60f)
+            buffers.endBatch(ClockworkRenderTypes.THRUSTER_PLUME_GLOW)
+        }
     }
 
     private fun renderHeatShield(ms: PoseStack, buffers: MultiBufferSource.BufferSource, radius: Double, nose: Double,
@@ -380,20 +435,14 @@ object MeteorRenderer {
 
     private fun drawQuad(consumer: VertexConsumer, pose: PoseStack.Pose, quad: SurfaceQuad, alpha: Float,
                          r: Float = 1f, g: Float = 1f, b: Float = 1f) {
-        forEachVertex(pose, quad) { vertex, normal, u, v ->
-            consumer.vertex(vertex.x, vertex.y, vertex.z, r, g, b, alpha, u, v,
-                OverlayTexture.NO_OVERLAY, LightTexture.FULL_BRIGHT, normal.x, normal.y, normal.z)
-        }
-    }
-
-    private inline fun forEachVertex(pose: PoseStack.Pose, quad: SurfaceQuad, emit: (Vector3f, Vector3f, Float, Float) -> Unit) {
         val face = quad.face
-        pose.normal().transform(face.stepX.toFloat(), face.stepY.toFloat(), face.stepZ.toFloat(), normalScratch).normalize()
+        val normal = pose.normal().transform(face.stepX.toFloat(), face.stepY.toFloat(), face.stepZ.toFloat(), normalScratch).normalize()
         val data = quad.vertices
         for (i in 0 until 4) {
             val offset = i * 5
-            pose.pose().transformPosition(data[offset], data[offset + 1], data[offset + 2], vertexScratch)
-            emit(vertexScratch, normalScratch, data[offset + 3], data[offset + 4])
+            val vertex = pose.pose().transformPosition(data[offset], data[offset + 1], data[offset + 2], vertexScratch)
+            consumer.vertex(vertex.x, vertex.y, vertex.z, r, g, b, alpha, data[offset + 3], data[offset + 4],
+                OverlayTexture.NO_OVERLAY, LightTexture.FULL_BRIGHT, normal.x, normal.y, normal.z)
         }
     }
 
@@ -422,26 +471,33 @@ object MeteorRenderer {
     }
 
     private fun spawnShootingStar(level: ClientLevel) {
-        val player = Minecraft.getInstance().player ?: return
         val random = level.random
-        val angle = random.nextDouble() * 2.0 * PI
-        val distance = 60.0 + random.nextDouble() * 100.0
-        val x = player.x + cos(angle) * distance
-        val y = player.y + 70.0 + random.nextDouble() * 60.0
-        val z = player.z + sin(angle) * distance
-        val speed = (1.5 + random.nextDouble()) * if (random.nextBoolean()) 1 else -1
-        val vx = -sin(angle) * speed
-        val vy = -0.4 - random.nextDouble() * 0.8
-        val vz = cos(angle) * speed
-        repeat(7) { i ->
-            val lag = i * 0.65
-            val type = when (i) {
-                0 -> ParticleTypes.END_ROD
-                5, 6 -> ParticleTypes.DRAGON_BREATH
-                else -> ParticleTypes.FIREWORK
-            }
-            val drift = 1.0 - i * 0.065
-            level.addAlwaysVisibleParticle(type, true, x - lag * vx, y - lag * vy, z - lag * vz, vx * drift, vy * drift, vz * drift)
+        val favorView = random.nextFloat() < 0.70f
+        val yaw = if (favorView) {
+            Minecraft.getInstance().gameRenderer.mainCamera.yRot + random.nextFloat() * 150f - 75f
+        } else random.nextFloat() * 360f
+        val maxElevation = if (favorView) 72f else 78f
+        val elevation = 18f + random.nextFloat() * (maxElevation - 18f)
+        val lateral = if (random.nextBoolean()) 1f else -1f
+
+        fun spawn(yawDegrees: Float, elevationDegrees: Float, born: Long) {
+            val azimuth = -yawDegrees * Mth.DEG_TO_RAD
+            val height = elevationDegrees * Mth.DEG_TO_RAD
+            val sinHeight = sin(height)
+            val cosHeight = cos(height)
+            val slope = minOf(elevationDegrees - 2f, 22f + random.nextFloat() * 22f) * Mth.DEG_TO_RAD
+            val descent = sin(slope)
+            val start = Vector3f(0f, sinHeight, cosHeight).rotateY(azimuth)
+            val tangent = Vector3f(lateral * cos(slope), -cosHeight * descent, sinHeight * descent).rotateY(azimuth)
+            val travel = (18f + random.nextFloat() * 18f) * Mth.DEG_TO_RAD
+            shootingStars.add(ShootingStar(start, tangent, travel, born, 16 + random.nextInt(15)))
+        }
+
+        spawn(yaw, elevation, level.gameTime)
+        if (random.nextInt(4) == 0) {
+            val offset = (4f + random.nextFloat() * 8f) * if (random.nextBoolean()) 1f else -1f
+            val nearbyElevation = (elevation + random.nextFloat() * 10f - 5f).coerceIn(18f, maxElevation)
+            spawn(yaw + offset, nearbyElevation, level.gameTime + 3 + random.nextInt(6))
         }
     }
 
@@ -492,22 +548,113 @@ object MeteorRenderer {
     }
 
     fun renderWorldEffects(ms: PoseStack, camera: Camera, bufferSource: MultiBufferSource.BufferSource, partialTicks: Float) {
-        val level = Minecraft.getInstance().level ?: return
+        val mc = Minecraft.getInstance()
+        val level = mc.level ?: return
         resetForLevel(level)
-        if (impacts.isEmpty() || ShaderPackCompat.shadowPass()) return
-        val type = ClockworkRenderTypes.softEnergyType()
-        val consumer = ClockworkRenderTypes.softEnergyBuffer(bufferSource)
-        val cam = camera.position
-        for (i in impacts.indices) {
-            val impact = impacts[i]
-            val age = (level.gameTime - impact.born).toFloat() + partialTicks
-            if (age >= IMPACT_TICKS || cam.distanceToSqr(impact.x, impact.y, impact.z) > RENDER_DISTANCE_SQUARED) continue
-            ms.pushPose()
-            ms.translate(impact.x - cam.x, impact.y - cam.y + 0.18, impact.z - cam.z)
-            renderShockwave(ms.last().pose(), consumer, impact, age)
-            ms.popPose()
+        if ((impacts.isEmpty() && shootingStars.isEmpty()) || ShaderPackCompat.shadowPass()) return
+        if (shootingStars.isNotEmpty()) {
+            val type = ClockworkRenderTypes.energyType()
+            val consumer = ClockworkRenderTypes.energyBuffer(bufferSource)
+            val additive = type === ClockworkRenderTypes.GRAVITRON_ENERGY
+            val dome = mc.gameRenderer.depthFar * 0.72f
+            val skyRadius = if (additive) dome else dome.coerceAtMost(180f)
+            val pose = ms.last().pose()
+            for (i in shootingStars.indices) {
+                val star = shootingStars[i]
+                val age = (level.gameTime - star.born).toFloat() + partialTicks
+                if (age > 0f && age < star.duration) {
+                    renderShootingStar(pose, consumer, star, skyRadius, age, additive)
+                }
+            }
+            bufferSource.endBatch(type)
         }
-        bufferSource.endBatch(type)
+        if (impacts.isNotEmpty()) {
+            val type = ClockworkRenderTypes.softEnergyType()
+            val consumer = ClockworkRenderTypes.softEnergyBuffer(bufferSource)
+            val cam = camera.position
+            for (i in impacts.indices) {
+                val impact = impacts[i]
+                val age = (level.gameTime - impact.born).toFloat() + partialTicks
+                if (age >= IMPACT_TICKS || cam.distanceToSqr(impact.x, impact.y, impact.z) > RENDER_DISTANCE_SQUARED) continue
+                ms.pushPose()
+                ms.translate(impact.x - cam.x, impact.y - cam.y + 0.18, impact.z - cam.z)
+                renderShockwave(ms.last().pose(), consumer, impact, age)
+                ms.popPose()
+            }
+            bufferSource.endBatch(type)
+        }
+    }
+
+    private fun renderShootingStar(pose: Matrix4f, consumer: VertexConsumer, star: ShootingStar, skyRadius: Float,
+                                   age: Float, additive: Boolean) {
+        val progress = age / star.duration
+        val fade = minOf(1f, progress / 0.14f, (1f - progress) / 0.28f)
+        val alpha = fade * fade * (3f - 2f * fade)
+        val tail = (progress - 0.42f).coerceAtLeast(0f)
+        val bend = 0.16f
+        for (i in starPoints.indices) {
+            val t = Mth.lerp(i.toFloat() / STAR_SEGMENTS, tail, progress)
+            val angle = star.travel * t
+            val c = cos(angle)
+            val s = sin(angle)
+            val point = starPoints[i].set(star.start).mul(c).fma(s, star.tangent)
+            point.y += bend * star.travel * t * (1f - t)
+            starTangent.set(star.tangent).mul(c).fma(-s, star.start)
+            starTangent.y += bend * (1f - 2f * t)
+            point.cross(starTangent, starSides[i]).normalize()
+            point.normalize(skyRadius)
+        }
+
+        fun edge(i: Int, offset: Float, opacity: Float) {
+            val t = i.toFloat() / STAR_SEGMENTS
+            val width = skyRadius * 0.0019f * t * offset
+            val p = starPoints[i]
+            val side = starSides[i]
+            starVertex(pose, consumer, p.x + side.x * width, p.y + side.y * width, p.z + side.z * width, starColors[i],
+                alpha * t * opacity, additive)
+        }
+        fun strip(i: Int, left: Float, right: Float, leftAlpha: Float, rightAlpha: Float) {
+            edge(i, left, leftAlpha)
+            edge(i, right, rightAlpha)
+            edge(i + 1, right, rightAlpha)
+            edge(i + 1, left, leftAlpha)
+        }
+        for (i in 0 until STAR_SEGMENTS) {
+            strip(i, -3.5f, 0f, 0f, 0.30f)
+            strip(i, 0f, 3.5f, 0.30f, 0f)
+            strip(i, -1f, 1f, 1f, 1f)
+        }
+
+        val head = starPoints[STAR_SEGMENTS]
+        val headSide = starSides[STAR_SEGMENTS]
+        headSide.cross(head, starTangent).normalize()
+        val shimmer = 0.92f + 0.08f * sin(age * 0.9f + star.travel * 12f)
+        val size = skyRadius * 0.012f * shimmer
+        fun flarePoint(side: Float, forward: Float, opacity: Float) {
+            val x = head.x + size * (headSide.x * side + starTangent.x * forward)
+            val y = head.y + size * (headSide.y * side + starTangent.y * forward)
+            val z = head.z + size * (headSide.z * side + starTangent.z * forward)
+            starVertex(pose, consumer, x, y, z, starHeadColor, alpha * shimmer * opacity, additive)
+        }
+        fun arm(x: Float, y: Float, reach: Float) {
+            flarePoint(0f, 0f, 1f)
+            flarePoint((x + y) * 0.16f, (y - x) * 0.16f, 0.90f)
+            flarePoint(x * reach, y * reach, 0.04f)
+            flarePoint((x - y) * 0.16f, (y + x) * 0.16f, 0.90f)
+        }
+        arm(1f, 0f, 0.82f)
+        arm(0f, 1f, 1f)
+        arm(-1f, 0f, 0.82f)
+        arm(0f, -1f, 1f)
+    }
+
+    private fun starVertex(pose: Matrix4f, consumer: VertexConsumer, x: Float, y: Float, z: Float,
+                           color: Vector3f, alpha: Float, additive: Boolean) {
+        val p = pose.transformPosition(x, y, z, vertexScratch)
+        val vertex = consumer.vertex(p.x.toDouble(), p.y.toDouble(), p.z.toDouble())
+        if (additive) vertex.color(color.x * alpha, color.y * alpha, color.z * alpha, 1f)
+        else vertex.color(color.x, color.y, color.z, alpha)
+        vertex.uv(0.5f, 0.5f).endVertex()
     }
 
     private fun renderShockwave(pose: Matrix4f, consumer: VertexConsumer, impact: ImpactShockwave, age: Float) {
