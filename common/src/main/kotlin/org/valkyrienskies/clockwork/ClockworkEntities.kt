@@ -32,7 +32,7 @@ object ClockworkEntities {
         }
         entities.register("wanderlite_spider_leg") {
             EntityType.Builder.of(::WanderliteSpiderLegEntity, MobCategory.MISC)
-                .sized(1f, 1f).noSave().noSummon().clientTrackingRange(10).updateInterval(1)
+                .sized(0.55f, 0.65f).noSave().noSummon().clientTrackingRange(10).updateInterval(1)
                 .build("vs_clockwork:wanderlite_spider_leg").also { WANDERLITE_SPIDER_LEG = it }
         }
         entities.register("wanderlite_spider_seat") {

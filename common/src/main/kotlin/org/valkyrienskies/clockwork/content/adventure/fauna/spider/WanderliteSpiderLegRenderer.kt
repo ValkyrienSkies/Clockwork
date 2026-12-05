@@ -14,6 +14,7 @@ import net.minecraft.core.Direction
 import org.joml.Quaternionf
 import org.joml.Vector3d
 import org.valkyrienskies.clockwork.ClockworkMod
+import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import java.util.EnumSet
 import kotlin.math.cos
@@ -23,6 +24,7 @@ internal fun spiderBox(u: Int, v: Int, x: Number, y: Number, z: Number, width: N
     ModelPart.Cube(u, v, x.toFloat(), y.toFloat(), z.toFloat(), width.toFloat(), height.toFloat(), depth.toFloat(),
         0f, 0f, 0f, false, 32f, 32f, EnumSet.allOf(Direction::class.java))
 
+@OptIn(GameTickOnly::class)
 class WanderliteSpiderLegRenderer(context: EntityRendererProvider.Context) : EntityRenderer<WanderliteSpiderLegEntity>(context) {
     private val texture = ClockworkMod.asResource("textures/entity/wanderlite_spider_leg.png")
     private val femur = listOf(spiderBox(0, 0, -2, 0, -2, 4, 7, 4), spiderBox(0, 4, -1.5, 7, -1.5, 3, 9, 3))
@@ -45,7 +47,8 @@ class WanderliteSpiderLegRenderer(context: EntityRendererProvider.Context) : Ent
         val hip = transform.shipToWorld.transformPosition(slot.hip(entity.corePos, entity.facing))
         val outward = transform.shipToWorldRotation.transform(slot.stance(entity.facing)).normalize()
         val toe = entity.renderFoot(partialTick)
-        val knee = SpiderLeg.knee(hip, toe, outward, scale)
+        val up = transform.shipToWorldRotation.transform(Vector3d(0.0, 1.0, 0.0))
+        val knee = SpiderLeg.knee(hip, toe, outward, up, scale)
         val strain = ((entity.strain - 0.75) / 0.5).coerceIn(0.0, 1.0)
         val clock = (entity.level().gameTime % 10000 + partialTick + slot.ordinal * 1.3) * 2.43
         knee.fma(strain * sin(clock) * 0.085 * scale, outward).add(0.0, strain * cos(clock * 1.3) * 0.055 * scale, 0.0)

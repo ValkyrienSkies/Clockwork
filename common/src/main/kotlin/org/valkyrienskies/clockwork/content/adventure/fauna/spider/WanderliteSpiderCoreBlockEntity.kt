@@ -4,6 +4,7 @@ import com.simibubi.create.foundation.blockEntity.SmartBlockEntity
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.core.Vec3i
 import net.minecraft.core.particles.BlockParticleOption
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.core.registries.Registries
@@ -16,6 +17,7 @@ import net.minecraft.sounds.SoundEvent
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import net.minecraft.tags.DamageTypeTags
+import net.minecraft.tags.FluidTags
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.LivingEntity
@@ -25,6 +27,7 @@ import net.minecraft.world.entity.projectile.Projectile
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.ClipContext
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING
 import net.minecraft.world.level.block.LiquidBlock
@@ -49,6 +52,7 @@ import org.valkyrienskies.mod.common.world.clipIncludeShips
 import java.util.Collections
 import java.util.UUID
 import java.util.WeakHashMap
+import kotlin.math.floor
 import kotlin.math.roundToLong
 
 @OptIn(GameTickOnly::class, VsBeta::class)
@@ -118,8 +122,20 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         val center = ship.shipToWorld.transformPosition(SpiderLeg.center(blockPos))
         val mask = updateLegs(world, ship, center, facing, pose)
         val tamed = blockState.getValue(WanderliteSpiderCoreBlock.TAMED)
-        val riderOnBack = !tamed && !collapsed && Integer.bitCount(mask) >= 3 && world.players().any {
-            it.isAlive && !it.isCreative && !it.isSpectator && standingOn(it, ship.id)
+        val onDeck = world.players().filter {
+            it.isAlive && (tamed || !it.isCreative) && !it.isSpectator && standingOn(it, ship.id)
+        }
+        val riderOnBack = !tamed && !collapsed && Integer.bitCount(mask) >= 3 && onDeck.isNotEmpty()
+        if (riderOnBack && pose?.rodeo == true && pose.bucks != (previousPose?.bucks ?: 0L)) {
+            val side = ship.kinematics.rotation.transform(Vector3d(facing.stepZ.toDouble(), 0.0, -facing.stepX.toDouble()))
+            if (pose.bucks % 2 == 0L) side.negate()
+            for (player in onDeck) {
+                val outward = Vector3d(player.x - center.x, 0.0, player.z - center.z)
+                if (outward.lengthSquared() > 0.04) outward.normalize() else outward.set(side)
+                outward.fma(0.35, side).normalize(0.55)
+                player.push(outward.x, 0.29, outward.z)
+                player.hurtMarked = true
+            }
         }
         val prey = if (tamed || riderOnBack) null else hunt(world, ship, center, facing, mask)
         if (prey != null && !hadTarget) {
@@ -128,11 +144,41 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         }
         hadTarget = prey != null
         val driver = seat?.takeIf { it.isVehicle && !it.isRemoved }
-        val idle = prey == null && driver == null && !riderOnBack
+        val idle = prey == null && driver == null && onDeck.isEmpty()
         val interest = if (idle) idleLook(world, center, tamed, ship.id) else null
         updateSounds(world, center, tamed, idle, pose)
+        val water = waterSurface(world, center, ship.kinematics.scaling.x())
+        if (pose?.swimming == true && water.isFinite() && world.gameTime % 4 == 0L) {
+            val slot = SpiderLeg.entries[(world.gameTime / 4 % legs.size).toInt()]
+            if (slot.alive(mask and pose.paddling)) {
+                val toe = pose.feet[slot.ordinal]
+                world.sendParticles(ParticleTypes.SPLASH, toe.x, water, toe.z, 3, 0.12, 0.02, 0.12, 0.03)
+                world.sendParticles(ParticleTypes.BUBBLE, toe.x, minOf(water - 0.1, toe.y), toe.z, 2, 0.1, 0.06, 0.1, 0.01)
+                if (world.gameTime % 32 == 0L) sound(world, center, SoundEvents.GENERIC_SWIM, 0.3f, 0.9f)
+            }
+        }
         control.command = WanderliteSpiderController.Command(blockPos, facing, mask, driver?.forward ?: 0,
-            driver?.steer ?: 0, tamed, driver?.sprinting == true, riderOnBack, prey, interest, driver?.jump ?: 0L, lastBite)
+            driver?.steer ?: 0, tamed, driver?.sprinting == true, riderOnBack, prey, interest, driver?.jump ?: 0L, lastBite, water)
+    }
+
+    private fun waterSurface(world: ServerLevel, center: Vector3d, scale: Double): Double {
+        val low = maxOf(world.minBuildHeight, floor(center.y - SpiderLeg.RIDE_HEIGHT * scale).toInt())
+        val high = minOf(world.maxBuildHeight - 1, floor(center.y + 1.5 * scale).toInt())
+        val pos = BlockPos.MutableBlockPos()
+        var highest = Double.NEGATIVE_INFINITY
+        for (sample in WATER_SAMPLES) {
+            val x = floor(center.x + sample.x * 0.8).toInt()
+            val z = floor(center.z + sample.z * 0.8).toInt()
+            for (y in high downTo low) {
+                pos.set(x, y, z)
+                val fluid = world.getFluidState(pos)
+                if (fluid.`is`(FluidTags.WATER)) {
+                    highest = maxOf(highest, y + fluid.getHeight(world, pos).toDouble())
+                    break
+                }
+            }
+        }
+        return if (highest.isFinite()) highest else Double.NaN
     }
 
     internal fun clearFace(world: ServerLevel) {
@@ -229,6 +275,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
     private fun updateLegs(world: ServerLevel, ship: LoadedServerShip, center: Vector3d, facing: Direction,
                            pose: WanderliteSpiderController.Pose?): Int {
         val scale = ship.kinematics.scaling.x()
+        val up = ship.kinematics.rotation.transform(Vector3d(0.0, 1.0, 0.0))
         var mask = 0
         for (slot in SpiderLeg.entries) {
             val leg = legs[slot.ordinal]
@@ -242,8 +289,8 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
             val growth = if (leg.regrowAt == 0L) 1f else (1.0 - (leg.regrowAt - world.gameTime) / growTicks).coerceIn(0.0, 0.999).toFloat()
             val hip = ship.shipToWorld.transformPosition(slot.hip(blockPos, facing))
             val outward = ship.kinematics.rotation.transform(slot.stance(facing))
-            val toe = pose?.feet?.get(slot.ordinal) ?: Vector3d(center).fma(scale, outward).add(0.0, -SpiderLeg.RIDE_HEIGHT * scale, 0.0)
-            val knee = SpiderLeg.knee(hip, toe, outward.normalize(), scale)
+            val toe = pose?.feet?.get(slot.ordinal) ?: Vector3d(center).fma(scale, outward).fma(-SpiderLeg.RIDE_HEIGHT * scale, up)
+            val knee = SpiderLeg.knee(hip, toe, outward.normalize(), up, scale)
             val load = pose?.strain ?: 0.0
             for (segment in leg.segments.indices) {
                 val existing = leg.segments[segment]?.takeUnless { it.isRemoved }
@@ -272,7 +319,10 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         val shattered = leg.health == 0f
         if (shattered) {
             leg.regrowAt = world.gameTime + (config.legRegenSeconds * 20).roundToLong().coerceAtLeast(1)
-            for (segment in leg.segments) segment?.growth = 0f
+            for (segment in leg.segments) {
+                segment?.growth = 0f
+                segment?.clearFire()
+            }
             controller?.let { control ->
                 control.command = control.command?.let { it.copy(alive = it.alive and (1 shl slot.ordinal).inv()) }
             }
@@ -355,12 +405,19 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         if (!player.inventory.add(saddle)) player.drop(saddle, false)
     }
 
+    internal fun canMount(world: Level): Boolean {
+        val above = blockPos.above()
+        val higher = blockPos.above(2)
+        return world.getBlockState(above).getCollisionShape(world, above).isEmpty ||
+            world.getBlockState(higher).getCollisionShape(world, higher).isEmpty
+    }
+
     internal fun mount(player: Player) {
         val world = level as? ServerLevel ?: return
-        if (seat?.isVehicle == true || player.isPassenger || world.getLoadedShipManagingPos(blockPos) == null) return
+        if (seat?.isVehicle == true || player.isPassenger || !canMount(world) || world.getLoadedShipManagingPos(blockPos) == null) return
         seat?.discard()
         val mount = ClockworkEntities.WANDERLITE_SPIDER_SEAT.create(world) ?: return
-        mount.setPos(blockPos.x + 0.5, blockPos.y + 0.97, blockPos.z + 0.5)
+        mount.setPos(blockPos.x + 0.5, blockPos.y + 0.5, blockPos.z + 0.5)
         if (!world.addFreshEntity(mount)) return
         seat = mount
         if (!player.startRiding(mount, true)) mount.discard()
@@ -427,6 +484,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
     }
 
     companion object {
+        private val WATER_SAMPLES = listOf(Vec3i.ZERO) + Direction.Plane.HORIZONTAL.map { it.normal }
         private val BITE = ResourceKey.create(Registries.DAMAGE_TYPE, ClockworkMod.asResource("wanderlite_spider_bite"))
     }
 }

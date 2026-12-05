@@ -7,7 +7,7 @@ import org.joml.Vector3dc
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-internal enum class SpiderLeg(val side: Int, private val row: Int, val tripod: Int) {
+internal enum class SpiderLeg(val side: Int, val row: Int, val tripod: Int) {
     FRONT_LEFT(-1, 1, 0), MID_LEFT(-1, 0, 1), REAR_LEFT(-1, -1, 0),
     FRONT_RIGHT(1, 1, 1), MID_RIGHT(1, 0, 0), REAR_RIGHT(1, -1, 1);
 
@@ -37,12 +37,12 @@ internal enum class SpiderLeg(val side: Int, private val row: Int, val tripod: I
             else -> error("Unknown leg segment $index")
         }
 
-        fun knee(hip: Vector3dc, toe: Vector3dc, outward: Vector3dc, scale: Double): Vector3d {
+        fun knee(hip: Vector3dc, toe: Vector3dc, outward: Vector3dc, up: Vector3dc, scale: Double): Vector3d {
             val axis = Vector3d(toe).sub(hip)
             val length = axis.length()
             if (length < 1e-6) return Vector3d(hip)
             axis.div(length)
-            val pole = Vector3d(outward).mul(0.65).add(0.0, 1.0, 0.0)
+            val pole = Vector3d(up).fma(0.65, outward)
             pole.fma(-pole.dot(axis), axis)
             if (pole.lengthSquared() < 1e-8) {
                 pole.set(if (abs(axis.x) < 0.8) 1.0 else 0.0, 0.0, if (abs(axis.x) < 0.8) 0.0 else 1.0)

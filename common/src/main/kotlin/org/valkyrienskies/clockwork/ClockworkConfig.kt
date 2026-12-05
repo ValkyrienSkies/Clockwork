@@ -509,6 +509,9 @@ object ClockworkConfig {
         @ConfigEntry(min = 0.0, description = "Unladen forward walking speed in blocks per second.")
         var walkSpeed = 7.5
 
+        @ConfigEntry(min = 0.0, description = "Unladen swimming speed in blocks per second.")
+        var swimSpeed = 3.6
+
         @ConfigEntry(min = 0.0, description = "Unladen walking speed with a rider in blocks per second.")
         var tamedWalkSpeed = 11.5
 

@@ -86,11 +86,16 @@ class WanderliteSpiderLegEntity(type: EntityType<*>, level: Level) : Entity(type
                 previousFoot = currentFoot
                 currentFoot = syncedFoot()
             }
-        } else if (!world.isLoaded(corePos) || world.getLoadedShipManagingPos(corePos)?.id != shipId ||
-            (world.getBlockEntity(corePos) as? WanderliteSpiderCoreBlockEntity)?.owns(this) != true) discard()
+        } else {
+            if (growth < 1f && remainingFireTicks > 0) clearFire()
+            if (!world.isLoaded(corePos) || world.getLoadedShipManagingPos(corePos)?.id != shipId ||
+                (world.getBlockEntity(corePos) as? WanderliteSpiderCoreBlockEntity)?.owns(this) != true) discard()
+        }
     }
 
     override fun isPickable() = !isRemoved && growth >= 1f
+    override fun displayFireAnimation() = growth >= 1f && segment == 0 && super.displayFireAnimation()
+    override fun fireImmune() = growth < 1f || super.fireImmune()
     override fun isPushable() = false
     override fun getBoundingBoxForCulling() = boundingBox.inflate(SpiderLeg.REACH * entityData.get(SCALE))
     override fun hurt(source: DamageSource, amount: Float): Boolean {
