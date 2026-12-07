@@ -27,6 +27,7 @@ import net.minecraft.util.Mth
 import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
+import org.joml.Quaterniondc
 import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.joml.Vector3ic
@@ -46,13 +47,14 @@ import org.valkyrienskies.clockwork.content.forces.PropellerController
 import org.valkyrienskies.clockwork.content.generic.IForceApplierBE
 import org.valkyrienskies.clockwork.util.blocktype.SyncableStoragePacket
 import org.valkyrienskies.clockwork.util.sound.PropellerSoundInstance
-import org.valkyrienskies.mod.common.getShipObjectManagingPos
+import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.util.toJOML
 import org.valkyrienskies.mod.common.util.toJOMLD
 import kotlin.math.abs
 import kotlin.math.absoluteValue
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockState, val brass: Boolean = false) : KineticBlockEntity(type, pos, state), IBearingBlockEntity, IForceApplierBE<PropUpdateData, PropData, PropCreateData, PropellerController>, org.valkyrienskies.clockwork.content.curiosities.aeronaut.AeronautForceSource {
 
@@ -63,6 +65,8 @@ open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, 
 
     var sailPositions: MutableList<Vector3ic> = ArrayList()
     var blades: MutableList<BladeData> = ArrayList()
+    private var sailRadius = 0.0
+    private var waterSample: PropellerSubmersion? = null
     override var physID: Int = -1
 
     var propellerContraption: ControlledContraptionEntity? = null
@@ -110,12 +114,23 @@ open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, 
     var isLocked = false
 
     override fun newCreateData(): PropCreateData {
-        return PropCreateData(worldPosition.toJOML(), blockState.getValue(BlockStateProperties.FACING).normal.toJOMLD(), angle, currentOmega, ArrayList(sailPositions), isInverted(), active, brass && blades.isEmpty(), ArrayList(blades))
+        return PropCreateData(
+            worldPosition.toJOML(), blockState.getValue(BlockStateProperties.FACING).normal.toJOMLD(), angle,
+            currentOmega, ArrayList(sailPositions), isInverted(), active, brass && blades.isEmpty(), ArrayList(blades),
+            submersion = waterSample?.submersion ?: 0.0, waterFlow = waterSample?.waterFlow
+        )
     }
 
-    override fun newUpdateData(): PropUpdateData {
-        return PropUpdateData(currentOmega, angle, isInverted(), active, ArrayList(blades), lastStressApplied = lastStressApplied)
+    override fun newUpdateData(): PropUpdateData = newUpdateData(null, null)
+
+    protected fun newUpdateData(tiltedAxis: Vector3dc?, tilt: Quaterniondc?): PropUpdateData {
+        return PropUpdateData(
+            currentOmega, angle, isInverted(), active, ArrayList(blades), tiltedAxis, tilt, lastStressApplied,
+            submersion = waterSample?.submersion ?: 0.0, waterFlow = waterSample?.waterFlow
+        )
     }
+
+    protected open fun currentTiltQuaternion(): Quaterniondc? = null
 
     override fun invalidate() {
         if (level != null && level!!.isClientSide) clientInvalidate()
@@ -172,11 +187,31 @@ open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, 
         getBlades()
         sailPositions = ArrayList()
         if (brass && blades.isEmpty()) getSails()
+        sailRadius = if (sailPositions.isEmpty()) 0.0 else {
+            val axis = blockState.getValue(BlockStateProperties.FACING).normal.toJOMLD()
+            val radial = Vector3d()
+            sqrt(sailPositions.maxOf { sail ->
+                axis.cross(sail.x().toDouble(), sail.y().toDouble(), sail.z().toDouble(), radial).lengthSquared()
+            })
+        }
+        waterSample = null
     }
 
     private fun clearGeometry() {
         blades = ArrayList()
         sailPositions = ArrayList()
+        sailRadius = 0.0
+        waterSample = null
+    }
+
+    private fun sweptRadius(): Double {
+        if (blades.isEmpty()) return sailRadius
+        var radius = 0.0
+        for (i in blades.indices) {
+            val length = blades[i].length
+            if (length.isFinite() && length > radius) radius = length
+        }
+        return radius
     }
 
     private fun retirePhysicsApplier() {
@@ -288,12 +323,7 @@ open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, 
             }
         }
 
-        if (!level!!.isClientSide && level!!.getShipObjectManagingPos(blockPos) != null) {
-            val shipOn = (level as ServerLevel).getShipObjectManagingPos(blockPos)!!
-            val attachment = PropellerController.getOrCreate(shipOn)!!
-            getBlades()
-            tickData(attachment, true)
-        }
+        updatePhysicsData(refreshBlades = true)
 
         if (propellerContraption != null && running) {
             var angularSpeed = getAngularSpeed().toFloat()
@@ -360,6 +390,20 @@ open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, 
         if (running && propellerContraption != null) super.tickData(attachment, shouldUpdate) else removeApplier(PropellerController::class.java, level, worldPosition)
     }
 
+    private fun updatePhysicsData(refreshBlades: Boolean) {
+        val serverLevel = level as? ServerLevel ?: return
+        val ship = serverLevel.getLoadedShipManagingPos(worldPosition) ?: return
+        if (running && propellerContraption != null) {
+            if (refreshBlades) getBlades()
+            val sampler = waterSample ?: PropellerSubmersion(serverLevel).also { waterSample = it }
+            if (sampler.shouldSample(worldPosition)) {
+                sampler.sample(worldPosition, blockState.getValue(BlockStateProperties.FACING),
+                    currentTiltQuaternion(), sweptRadius(), ship.transform.shipToWorld)
+            }
+        }
+        tickData(PropellerController.getOrCreate(ship)!!, true)
+    }
+
     open fun assemble() {
         if (level!!.getBlockState(worldPosition)
                 .block !is PropellerBearingBlock
@@ -398,14 +442,7 @@ open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, 
         val stressImpact = calculateStressApplied()
         orCreateNetwork?.updateStressFor(this, stressImpact)
 
-        if (!level!!.isClientSide) {
-            val ship = (level as ServerLevel).getShipObjectManagingPos(
-                blockPos
-            )
-            if (ship != null) {
-                tickData(PropellerController.getOrCreate(ship)!!, true)
-            }
-        }
+        updatePhysicsData(refreshBlades = false)
         sendData()
     }
 

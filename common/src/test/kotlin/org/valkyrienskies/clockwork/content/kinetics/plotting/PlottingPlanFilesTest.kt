@@ -340,6 +340,24 @@ class PlottingPlanFilesTest {
         assertTrue(PlottingSchematicExporter.compile(PlottingPlan(nodes = listOf(literal))).validation.errors.isNotEmpty())
     }
 
+    @Test fun exportUsesTheSameConnectionRulesForVirtualConstantsAsSimulation() = withCircuitBlocks {
+        val literal = PlottingNode(1, 0, 0, PlottingKind.CONSTANT, value = 3.625)
+        val controller = PlottingNode(2, 2, 0, inputs = inputs(PlottingInput(literal.id, connection = PlottingConnection.LINK),
+            PlottingInput(constant = -1.75, connection = PlottingConnection.LINK)))
+        val plan = PlottingPlan(nodes = listOf(controller, literal))
+        val exported = PlottingSchematicExporter.compile(plan)
+        val program = requireNotNull(exported.data).blockAt(BlockPos.ZERO).program()
+        assertEquals(4.0, program.channels.single { it.id == 0 }.constant)
+        assertEquals(-1.75, program.channels.single { it.id == 1 }.constant)
+        assertEquals(0, exported.validation.wirelessCount)
+
+        val invalid = controller.copy(inputs = inputs(PlottingInput(literal.id, connection = PlottingConnection.ADJACENT),
+            PlottingInput(99, constant = 5.0)))
+        val rejected = PlottingSchematicExporter.compile(plan.copy(nodes = listOf(invalid, literal)))
+        assertNull(rejected.data)
+        assertEquals(setOf(0, 1), rejected.validation.errors.map { it.port }.toSet())
+    }
+
     @Test fun schematicFileIsCompressedAndOverwriteIsExplicit() {
         val first = CompoundTag().apply { putInt("version", 1) }
         val second = CompoundTag().apply { putInt("version", 2) }

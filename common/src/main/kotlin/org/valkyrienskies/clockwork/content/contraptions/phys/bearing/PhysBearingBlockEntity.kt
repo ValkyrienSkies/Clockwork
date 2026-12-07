@@ -156,6 +156,7 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
     private var serializationNeedsUpdating = false
 
     // For the visuals
+    private var animationInitialized = false
     private var open = false
     private var opening = false
     private var preOpenProgress = 0f
@@ -178,6 +179,7 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
         }
 
     private fun tickAnimationLogic() {
+        preOpenProgress = openProgress
         if (inOutCorner < 1 && !cornerShrinking) {
             inOutCorner += 0.0075f
         } else if (inOutCorner >= 1) {
@@ -352,7 +354,15 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
             partnerPos = BlockPos.containing(Vec3(vec.x, vec.y, vec.z))
         }
 
-        if (clientPacket) { return }
+        if (clientPacket) {
+            if (!animationInitialized && tag.contains("jointId")) {
+                open = isRunning
+                openProgress = if (open) 1.35f else 0f
+                preOpenProgress = openProgress
+                animationInitialized = true
+            }
+            return
+        }
         val level = level as? ServerLevel ?: return
         updateJoint(level)
     }
@@ -394,8 +404,7 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
         if (otherShip == null) {
             val selection: DenseBlockPosSet
             try {
-                selection = collectGlued(level, targetPosition) ?: return
-                selection.remove(worldPosition.x, worldPosition.y, worldPosition.z)
+                selection = collectGlued(level, targetPosition) { pos, _ -> pos != worldPosition } ?: return
                 lastException = null
             } catch (e: AssemblyException) {
                 lastException = e
@@ -546,7 +555,6 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
         }
 
         if (level!!.isClientSide) {
-            preOpenProgress = openProgress
             tickAnimationLogic()
             return
         }

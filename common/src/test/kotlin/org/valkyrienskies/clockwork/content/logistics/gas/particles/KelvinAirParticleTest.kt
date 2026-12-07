@@ -10,6 +10,7 @@ import net.minecraft.network.FriendlyByteBuf
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.Bootstrap
 import net.minecraft.world.level.Level
+import net.minecraft.world.phys.Vec3
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -106,6 +107,24 @@ class KelvinAirParticleTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `redirected air continues from the exit with its current twirl phase`() {
+        val particle = KelvinAirParticle(mockk(), 0.0, 0.0, 0.0, 0.4, 0.0, 0.0, mockk(relaxed = true))
+        particle.tick()
+
+        val exit = Vec3(60.0, 14.0, -35.0)
+        val velocity = Vec3(-0.2, 0.3, 0.6)
+        particle.setPos(exit.x, exit.y, exit.z)
+        val boundsAtExit = particle.boundingBox
+        val offsetAtExit = particle.currentTwirlOffset()
+        particle.onExhaustRedirect(exit, velocity)
+        particle.tick()
+
+        val displacement = particle.boundingBox.center.subtract(boundsAtExit.center)
+        val expected = velocity.add(particle.currentTwirlOffset()).subtract(offsetAtExit)
+        assertEquals(0.0, displacement.distanceTo(expected), 1e-8)
     }
 
     @Test

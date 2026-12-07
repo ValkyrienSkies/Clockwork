@@ -182,11 +182,18 @@ private class SchematicCompiler(val plan: PlottingPlan, val mode: PlottingExport
         val node = sink.node
         val binding = node.input(port)
         val source = nodes[binding.source]
+        if (binding.source != null && source == null) {
+            errors.add(ExportIssue("Source node ${binding.source} is missing", node.id, port))
+            return
+        }
         if (source == null || source.kind == PlottingKind.CONSTANT) {
-            if (node.kind != PlottingKind.FUNCTION && (source != null || binding.constant != 0.0))
+            if (node.kind != PlottingKind.FUNCTION)
                 warnings.add(ExportIssue("Only a Combobulator input can store a constant. This terminal needs a source.", node.id, port))
-            if (source != null && binding.connection == PlottingConnection.LINK && node.kind == PlottingKind.RELAY)
-                errors.add(ExportIssue("A relay cannot receive a Redstone Link", node.id, port))
+            if (source != null && !node.canConnect(source, port)) {
+                val reason = if (binding.connection == PlottingConnection.LINK) "A relay cannot receive a Redstone Link"
+                    else "Adjacent ports must touch on opposing faces"
+                errors.add(ExportIssue(reason, node.id, port))
+            }
             return
         }
         if (!source.hasOutput) {
@@ -247,7 +254,7 @@ private class SchematicCompiler(val plan: PlottingPlan, val mode: PlottingExport
     private fun inputChannel(node: PlottingNode, channel: CombobulatorChannel): CombobulatorChannel {
         val binding = node.input(channel.id)
         val source = nodes[binding.source] ?: return channel.copy(constant = binding.constant)
-        if (source.kind == PlottingKind.CONSTANT) return channel.copy(constant = source.value)
+        if (source.kind == PlottingKind.CONSTANT) return channel.copy(constant = binding.connection.transmit(source.value))
         if (binding.connection == PlottingConnection.LINK && source.id in blocks) return wireless(channel, source.id)
         val adjacent = binding.connection == PlottingConnection.ADJACENT
         return channel.copy(face = node.face(channel.id), constant = null, device = adjacent, thinkable = !adjacent,

@@ -338,9 +338,19 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
         return other != null && otherState != null && canPropagateToAttachedBlock(other, otherState)
     }
 
-    private fun removeInvalidKineticConnection() {
-        val target = getAttachedKineticBlock() ?: return
-        if (canPropagateToAttachedBlock(target, target.blockState)) return
+    private var connectedKineticBlock: KineticBlockEntity? = null
+
+    private fun refreshKineticConnection() {
+        val target = getAttachedKineticBlock()
+        if (target != null && canPropagateToAttachedBlock(target, target.blockState)) {
+            if (connectedKineticBlock !== target) {
+                connectedKineticBlock = target
+                attachKinetics()
+            }
+            return
+        }
+        connectedKineticBlock = null
+        if (target == null) return
 
         // Create restores saved sources without checking shaft faces. Clear either direction
         // of an old invalid link, including its dependent network, once the endpoint is loaded.
@@ -612,7 +622,7 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
 
         refreshFrequencySignalsFromNetwork()
         tryRestoreJointAfterLoad()
-        removeInvalidKineticConnection()
+        refreshKineticConnection()
         tryAssembleNextTick()
         if (isRunning) sendData()
     }

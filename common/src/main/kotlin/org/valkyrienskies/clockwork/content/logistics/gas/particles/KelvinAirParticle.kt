@@ -71,6 +71,18 @@ class KelvinAirParticle(
         return ParticleRenderType.PARTICLE_SHEET_TRANSLUCENT
     }
 
+    internal fun currentTwirlOffset(): Vec3 = computeTwirlOffset(age, twirlRadius, twirlAngleOffset, twirlAxis)
+
+    fun onExhaustRedirect(position: Vec3, velocity: Vec3) {
+        val offset = currentTwirlOffset()
+        centerX = position.x - offset.x
+        centerY = position.y - offset.y
+        centerZ = position.z - offset.z
+        velX = velocity.x
+        velY = velocity.y
+        velZ = velocity.z
+    }
+
     override fun tick() {
         xo = x
         yo = y
@@ -89,7 +101,7 @@ class KelvinAirParticle(
         velY += computeThermalLift(velX, velY, velZ)
 
         val progress = age.toFloat() / lifetime.toFloat()
-        val twirlOffset = computeTwirlOffset(age, twirlRadius, twirlAngleOffset, twirlAxis)
+        val twirlOffset = currentTwirlOffset()
 
         val nextX = centerX + twirlOffset.x
         val nextY = centerY + twirlOffset.y

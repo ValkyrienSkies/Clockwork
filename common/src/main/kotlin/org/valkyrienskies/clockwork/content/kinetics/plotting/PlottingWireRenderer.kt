@@ -89,12 +89,13 @@ internal class PlottingWireRenderer {
         }
         if (type == PlottingConnection.LINK) {
             val steps = max(1, (distance / max(4.0, 8 * zoom)).toInt())
+            val color = (alpha shl 24) or (if (valid) 0x9dcfdf else WARNING_RED)
             repeat(steps) { i ->
                 val t = (i + 0.5) / steps
                 val x = (from.first + dx * t).toInt().toDouble()
                 val y = (from.second + dy * t).toInt().toDouble()
                 if (x + 2 >= left && x <= right && y + 2 >= top && y <= bottom)
-                    quads.add(Quad(doubleArrayOf(x, x, x + 2, x + 2), doubleArrayOf(y, y + 2, y + 2, y), (alpha shl 24) or 0x9dcfdf))
+                    quads.add(Quad(doubleArrayOf(x, x, x + 2, x + 2), doubleArrayOf(y, y + 2, y + 2, y), color))
             }
             return
         }

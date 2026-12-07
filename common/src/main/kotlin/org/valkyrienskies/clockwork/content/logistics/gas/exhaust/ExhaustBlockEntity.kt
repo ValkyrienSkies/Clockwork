@@ -4,7 +4,6 @@ import com.simibubi.create.content.kinetics.fan.AirCurrent
 import com.simibubi.create.content.kinetics.fan.IAirCurrentSource
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour
 import com.simibubi.create.infrastructure.config.AllConfigs
-import net.createmod.ponder.api.level.PonderLevel
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.util.Mth
@@ -21,7 +20,6 @@ import org.valkyrienskies.clockwork.util.kelvin.KelvinParticleHelper
 import org.valkyrienskies.core.api.ships.PhysShip
 import org.valkyrienskies.core.api.world.PhysLevel
 import org.valkyrienskies.core.api.world.properties.DimensionId
-import org.valkyrienskies.kelvin.KelvinMod
 import org.valkyrienskies.mod.api.BlockEntityPhysicsListener
 import org.valkyrienskies.mod.common.util.toJOMLD
 import kotlin.math.min
@@ -66,10 +64,15 @@ class ExhaustBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockSt
         val network = ClockworkMod.getKelvin(level)
         val nodePos = getDuctNodePosition()
         val gasses = network.getGasMassAt(nodePos)
-        if (gasses.isEmpty()) return
+        if (gasses.isEmpty()) {
+            currentAirflowThrust = 0.0
+            return
+        }
+
+        val pressure = network.getPressureAt(nodePos)
+        currentAirflowThrust = min(pressure * PRESSURE_TO_SPEED, MAX_AIRFLOW_SPEED.toDouble())
 
         if (level.isClientSide) {
-            val pressure = network.getPressureAt(nodePos)
             val state = level.getBlockState(blockPos)
             if (state.block !is ExhaustBlock) return
             val facing = state.getValue(BlockStateProperties.FACING)
@@ -86,21 +89,16 @@ class ExhaustBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockSt
                 outwardOffset = 0.3
             )
         }
+        updateAirCurrent(network.getTemperatureAt(nodePos))
+
         if (level.simulatesGas) {
             for ((gas, value) in gasses) {
                 network.removeGas(nodePos, gas, value)
             }
         }
-
-        updateAirCurrent()
     }
 
-    private fun airflowNetwork() = if (level?.isClientSide == true && level is PonderLevel) {
-        ClockworkMod.getKelvin(level)
-    } else KelvinMod.getKelvinByPlatform()
-
-    fun updateAirCurrent() {
-        val network = airflowNetwork() ?: return
+    private fun updateAirCurrent(temperature: Double) {
         if (airCurrent == null) return
 
         if (AllConfigs.server() != null && airCurrentUpdateCooldown-- <= 0) {
@@ -111,16 +109,13 @@ class ExhaustBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockSt
         if (updateAirFlow) {
             updateAirFlow = false;
 
-            val temp = network.getTemperatureAt(getDuctNodePosition())
             val duck = (airCurrent as? MixinAirCurrentDuck)
             duck?.disableParticles(true)
-            duck?.setOwnProcessingType(duck.getProcessingTypeFor(temp))
+            duck?.setOwnProcessingType(duck.getProcessingTypeFor(temperature))
 
             airCurrent?.rebuild();
             sendData();
         }
-
-        currentAirflowThrust = speed.toDouble()
 
         if (speed == 0.0F)
             return
@@ -133,14 +128,7 @@ class ExhaustBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockSt
         airCurrent!!.tick();
     }
 
-    override fun getSpeed(): Float {
-        val network = airflowNetwork() ?: return 0F
-        val pressure = network.getPressureAt(getDuctNodePosition())
-        return min(
-            (pressure * PRESSURE_TO_SPEED).toFloat(),
-            MAX_AIRFLOW_SPEED
-        )
-    }
+    override fun getSpeed(): Float = currentAirflowThrust.toFloat()
 
     // Copied from Create.
     override fun getAirCurrent(): AirCurrent? {

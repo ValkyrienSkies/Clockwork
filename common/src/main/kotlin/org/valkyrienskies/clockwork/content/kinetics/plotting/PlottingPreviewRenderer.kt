@@ -82,11 +82,7 @@ internal class PlottingWire(val source: PlottingNode, val sink: PlottingNode, va
     val seed = sink.id * 3 + port
     val outDir = if (type == PlottingConnection.LINK) source.worldDirection(-1) else source.cableOutputDirection(sink, port)
     val inDir = sink.worldDirection(port)
-    val valid = when (type) {
-        PlottingConnection.ADJACENT -> sink.touches(source, port)
-        PlottingConnection.THINKABLE -> source.kind == PlottingKind.CONSTANT || cableInRange(source, sink, port)
-        PlottingConnection.LINK -> true
-    }
+    val valid = sink.canConnect(source, port)
     val start = source.faceCenter(outDir)
     val end = sink.faceCenter(inDir)
     val points by lazy {
@@ -342,7 +338,8 @@ internal class PlottingPreviewRenderer {
             PlottingConnection.THINKABLE -> Unit
             PlottingConnection.LINK -> {
                 val path = wire.points
-                for (i in 0 until path.lastIndex step 2) line(path[i], path[i + 1], 0xff86d6ec.toInt())
+                val color = if (wire.valid) 0xff86d6ec.toInt() else 0xffe05555.toInt()
+                for (i in 0 until path.lastIndex step 2) line(path[i], path[i + 1], color)
             }
             PlottingConnection.ADJACENT -> {
                 val color = if (wire.valid) 0xffe6bd6b.toInt() else 0xffe05555.toInt()

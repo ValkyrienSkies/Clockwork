@@ -14,8 +14,10 @@ import com.simibubi.create.api.boiler.BoilerHeater
 import com.simibubi.create.foundation.data.CreateRegistrate
 import com.simibubi.create.foundation.item.ItemDescription
 import com.simibubi.create.foundation.item.TooltipModifier
+import dev.architectury.event.events.common.CommandRegistrationEvent
 import dev.architectury.event.events.common.InteractionEvent
 import dev.architectury.event.events.common.LifecycleEvent
+import dev.architectury.event.events.common.PlayerEvent
 import dev.architectury.event.events.common.TickEvent
 import dev.architectury.platform.Platform
 import dev.architectury.registry.CreativeTabRegistry
@@ -42,16 +44,19 @@ import org.valkyrienskies.clockwork.content.curiosities.grippad.GripPadControlle
 import org.valkyrienskies.clockwork.content.curiosities.lubricant.LubricantData
 import org.valkyrienskies.clockwork.content.curiosities.lubricant.LubricantItem
 import org.valkyrienskies.clockwork.content.curiosities.meteor.MeteorShipAttachment
+import org.valkyrienskies.clockwork.content.curiosities.meteor.MeteorShowerData
 import org.valkyrienskies.clockwork.content.curiosities.harpoon.HarpoonProjectiles
 import org.valkyrienskies.clockwork.content.curiosities.harpoon.HarpoonArmInteraction
 import org.valkyrienskies.clockwork.content.logistics.gas.pump.OzoniteGeneratorArmInteraction
 import org.valkyrienskies.clockwork.content.curiosities.meteor.MeteorStorm
 import org.valkyrienskies.clockwork.content.curiosities.spring.SpringBendingController
 import org.valkyrienskies.clockwork.content.events.CollisionSoundEffectHandler
+import org.valkyrienskies.clockwork.content.physicalities.goo.GooBlockController
 import org.valkyrienskies.clockwork.content.schematics.VdexBlueprintLibrary
 import org.valkyrienskies.clockwork.content.schematics.VdexConstruction
 import org.valkyrienskies.clockwork.content.curiosities.tools.gravitron.GravitronFrozenShip
 import org.valkyrienskies.clockwork.content.curiosities.tools.wanderwand.WanderwandServer
+import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorNetwork
 import org.valkyrienskies.clockwork.content.forces.*
 import org.valkyrienskies.clockwork.content.forces.GravitronController
 import org.valkyrienskies.clockwork.content.forces.contraption.BearingController
@@ -77,7 +82,7 @@ object ClockworkMod {
 
     // versioning
     const val BUILD_VERSION = 1
-    const val NETWORK_VERSION = 2
+    const val NETWORK_VERSION = 3
     const val NETWORK_VERSION_STR = NETWORK_VERSION.toString()
 
     val NETWORK_CHANNEL: ResourceLocation = asResource("main")
@@ -121,6 +126,9 @@ object ClockworkMod {
     @JvmStatic
     fun init() {
         ClockworkPackets.init()
+        CommandRegistrationEvent.EVENT.register { dispatcher, _, _ -> ClockworkCommands.register(dispatcher) }
+        PlayerEvent.PLAYER_JOIN.register { player -> MeteorShowerData.get(player.serverLevel()).sync(player) }
+        PlayerEvent.CHANGE_DIMENSION.register { player, _, _ -> MeteorShowerData.get(player.serverLevel()).sync(player) }
         LifecycleEvent.SERVER_STOPPED.register {
             AeronautShipReadout.clear()
             AeronautContactTelemetry.clear()
@@ -156,6 +164,7 @@ object ClockworkMod {
             //PocketForcesController.getOrCreate(ship)
             //DragController.getOrCreate(ship)
             WanderShipControl.getOrCreate(ship).onShipLoad()
+            MeteorStorm.onShipLoad(ship)
 
             //TODO remove when attachment bug is fixed
 //            GasThrusterController.getOrCreate(ship)
@@ -191,15 +200,27 @@ object ClockworkMod {
             Magnetism.clear()
             WheelContacts.clear()
             GripPadController.clear()
+            GooBlockController.clear()
             HarpoonProjectiles.clear()
             GatemakyrServer.clear()
+            MeteorStorm.clear()
             BalloonPocketGasEffects.clear()
+            CombobulatorNetwork.clear()
+        }
+
+        LifecycleEvent.SERVER_LEVEL_UNLOAD.register {
+            CombobulatorNetwork.clear(it)
+        }
+
+        TickEvent.SERVER_LEVEL_PRE.register {
+            CombobulatorNetwork.tick(it)
         }
 
         TickEvent.SERVER_LEVEL_POST.register {
             GatemakyrServer.tick(it)
             Magnetism.tick(it)
             WheelContacts.tick(it)
+            GooBlockController.tick(it)
             VdexBlueprintLibrary.tick(it)
             HingeLinks.get(it).tick(it)
             DrivingControlLinks.get(it).finishRemovals()
@@ -234,13 +255,16 @@ object ClockworkMod {
         })
 
         vsApi.collisionStartEvent.on(CollisionSoundEffectHandler::onCollide)
+        vsApi.collisionStartEvent.on(GooBlockController::onCollision)
         vsApi.collisionStartEvent.on(MeteorStorm::onCollision)
 
         vsApi.physTickEvent.on {
             GravitronController.timeStep(it.world, it.delta)
             Magnetism.physicsTick(it.world)
+            MeteorStorm.physicsTick(it.world)
             WheelContacts.physicsTick(it.world)
             GripPadController.tick(it.world, it.delta)
+            GooBlockController.physicsTick(it.world, it.delta)
             AeronautContactTelemetry.tick(it.world)
             SpringBendingController.tick(it.world)
             val temp = mutableListOf<Pair<DimensionId, (PhysLevel, Double, () -> Unit) -> Unit>>()

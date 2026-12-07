@@ -152,6 +152,8 @@ class GimbalBearingBlock(properties: Properties) : BearingBlock(properties), IBE
     }
 
     override fun hasShaftTowards(world: LevelReader, pos: BlockPos, state: BlockState, face: Direction): Boolean {
-        return face.axis == state.getValue(FACING).axis
+        val facing = state.getValue(FACING)
+        if (face != facing) return face == facing.opposite
+        return (world.getBlockEntity(pos) as? GimbalBearingBlockEntity)?.connectedShipId == -1L
     }
 }

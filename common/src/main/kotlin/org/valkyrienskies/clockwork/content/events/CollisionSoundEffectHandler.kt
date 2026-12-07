@@ -48,12 +48,11 @@ object CollisionSoundEffectHandler {
 
         if (collisionQueue.size > ClockworkConfig.SERVER.collisionSounds.collisionSoundEffectMax) collisionQueue.clear()
 
-        while (!collisionQueue.isEmpty()) {
-            //if (collisionQueue.isNotEmpty()) println("Collision Queue size: ${collisionQueue.size}")
-
-            val event = collisionQueue.first()
+        val events = collisionQueue.iterator()
+        while (events.hasNext()) {
+            val event = events.next()
             if (event.dimensionId != level.dimensionId) continue
-            collisionQueue.remove()
+            events.remove()
 
             val contact = event.contactPoints.first()
 

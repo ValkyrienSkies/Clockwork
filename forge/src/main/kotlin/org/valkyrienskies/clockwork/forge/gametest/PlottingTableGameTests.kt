@@ -98,7 +98,7 @@ class PlottingTableGameTests {
                     level.random, Block.UPDATE_ALL), "Structure placement failed for $rotation")
             }
 
-            val simulation = PlottingSimulation().apply { reset(plan); repeat(4) { tick(plan) } }
+            val simulation = PlottingSimulation().apply { reset(plan); tick(plan) }
             helper.succeedWhen {
                 for ((offset, rotation) in placements) {
                     val settings = StructurePlaceSettings().setRotation(rotation)

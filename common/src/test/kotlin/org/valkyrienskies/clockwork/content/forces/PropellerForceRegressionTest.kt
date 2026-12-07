@@ -1,8 +1,20 @@
 package org.valkyrienskies.clockwork.content.forces
 
+import com.fasterxml.jackson.databind.ObjectMapper
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import net.minecraft.SharedConstants
+import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
+import net.minecraft.server.Bootstrap
+import net.minecraft.server.level.ServerChunkCache
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.tags.FluidTags
+import net.minecraft.world.level.chunk.LevelChunk
+import net.minecraft.world.level.chunk.LevelChunkSection
+import net.minecraft.world.level.material.FluidState
+import net.minecraft.world.phys.Vec3
 import org.joml.Matrix3d
 import org.joml.Matrix4d
 import org.joml.Quaterniond
@@ -12,19 +24,23 @@ import org.joml.Vector3i
 import org.joml.Vector3ic
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.valkyrienskies.clockwork.ClockworkConfig
+import org.valkyrienskies.clockwork.content.contraptions.propeller.PropellerSubmersion
 import org.valkyrienskies.clockwork.content.contraptions.propeller.blades.BladeData
+import org.valkyrienskies.clockwork.content.contraptions.propeller.data.PropCreateData
 import org.valkyrienskies.clockwork.content.contraptions.propeller.data.PropData
+import org.valkyrienskies.clockwork.content.contraptions.propeller.data.PropUpdateData
 import org.valkyrienskies.core.api.ships.properties.ShipTransform
 import org.valkyrienskies.core.api.world.PhysLevel
 import org.valkyrienskies.core.internal.ships.VsiPhysShip
 import kotlin.math.PI
 import kotlin.math.abs
 
-/** Calls the production force functions; only the ship, atmosphere and wind are mocked. */
 class PropellerForceRegressionTest {
     private val controller = PropellerController()
     private val rho = 1.225
@@ -34,6 +50,7 @@ class PropellerForceRegressionTest {
     }
     private var savedMultiplier = 0.0
     private var savedSailMultiplier = 0.0
+    private var savedUnderwaterMultiplier = 0.0
     private var savedMaxForce = 0.0
     private var savedMaxTorque = 0.0
     private var savedSpinTorqueEnabled = true
@@ -42,11 +59,13 @@ class PropellerForceRegressionTest {
     fun configureForces() {
         savedMultiplier = ClockworkConfig.SERVER.propeller.forceMulPerSailInPropeller
         savedSailMultiplier = ClockworkConfig.SERVER.propeller.sailPropellerForceMultiplier
+        savedUnderwaterMultiplier = ClockworkConfig.SERVER.propeller.underwaterForceMultiplier
         savedMaxForce = ClockworkConfig.SERVER.propeller.propellerMaxForce
         savedMaxTorque = ClockworkConfig.SERVER.propeller.propellerMaxTorque
         savedSpinTorqueEnabled = ClockworkConfig.SERVER.propeller.propellerSpinTorqueEnabled
         ClockworkConfig.SERVER.propeller.forceMulPerSailInPropeller = 12.0
         ClockworkConfig.SERVER.propeller.sailPropellerForceMultiplier = 1.0
+        ClockworkConfig.SERVER.propeller.underwaterForceMultiplier = ClockworkConfig.Propeller().underwaterForceMultiplier
         ClockworkConfig.SERVER.propeller.propellerSpinTorqueEnabled = true
         // Check the equations below the limits; coupled force/moment limiting is tested separately.
         ClockworkConfig.SERVER.propeller.propellerMaxForce = 1e12
@@ -57,6 +76,7 @@ class PropellerForceRegressionTest {
     fun restoreConfig() {
         ClockworkConfig.SERVER.propeller.forceMulPerSailInPropeller = savedMultiplier
         ClockworkConfig.SERVER.propeller.sailPropellerForceMultiplier = savedSailMultiplier
+        ClockworkConfig.SERVER.propeller.underwaterForceMultiplier = savedUnderwaterMultiplier
         ClockworkConfig.SERVER.propeller.propellerMaxForce = savedMaxForce
         ClockworkConfig.SERVER.propeller.propellerMaxTorque = savedMaxTorque
         ClockworkConfig.SERVER.propeller.propellerSpinTorqueEnabled = savedSpinTorqueEnabled
@@ -67,6 +87,180 @@ class PropellerForceRegressionTest {
         assertEquals(2.0 * PI, controller.bearingSpeedToRadiansPerSecond(18.0), 1e-12)
         assertEquals(-256.0 * 2.0 * PI / 60.0, controller.bearingSpeedToRadiansPerSecond(-76.8), 1e-12)
         assertEquals(0.0, controller.bearingSpeedToRadiansPerSecond(0.0), 0.0)
+    }
+
+    @Test
+    fun `both rotor models blend local air density with sea-level water density`() {
+        val physicsShip = ship()
+        val multiplier = ClockworkConfig.SERVER.propeller.underwaterForceMultiplier
+        assertEquals(6.0, multiplier)
+        for (sails in listOf(false, true)) {
+            every { level.aerodynamicUtils.getAirDensityForY(any(), any()) } returns rho
+            val (airForce, airTorque) = forces(propeller(sails), physicsShip)
+            assertTrue(airForce.length() > 0.0 && airTorque.length() > 0.0)
+
+            for (airDensity in listOf(rho, 0.5, 0.0)) {
+                every { level.aerodynamicUtils.getAirDensityForY(any(), any()) } returns airDensity
+                for (submersion in listOf(0.0, 0.5, 1.0)) {
+                    val scale = (1.0 - submersion) * airDensity / rho + submersion * multiplier
+                    val (force, torque) = forces(propeller(sails, submersion = submersion), physicsShip)
+                    assertVectorEquals(Vector3d(airForce).mul(scale), force)
+                    assertVectorEquals(Vector3d(airTorque).mul(scale), torque)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `wind and current blend by submersion and preserve relative motion`() {
+        ClockworkConfig.SERVER.propeller.underwaterForceMultiplier = 1.0
+        val wind = Vector3d(4.0, -2.0, 1.0)
+        val current = Vector3d(-1.0, 2.0, 0.5)
+        val velocity = Vector3d(0.25, -1.0, 3.0)
+        val drift = Vector3d(2.0, -3.0, 4.0)
+        val physicsShip = ship(velocity, wind)
+        val driftingShip = ship(Vector3d(velocity).add(drift), Vector3d(wind).add(drift))
+        for (sails in listOf(false, true)) for (submersion in listOf(0.5, 1.0)) {
+            val ambient = Vector3d(wind).lerp(current, submersion)
+            val expected = forces(propeller(sails), ship(velocity, ambient))
+            val actual = forces(propeller(sails, submersion = submersion, waterFlow = current), physicsShip)
+            val drifting = forces(propeller(sails, submersion = submersion, waterFlow = Vector3d(current).add(drift)), driftingShip)
+            assertVectorEquals(expected.first, actual.first)
+            assertVectorEquals(expected.second, actual.second)
+            assertVectorEquals(actual.first, drifting.first)
+            assertVectorEquals(actual.second, drifting.second)
+        }
+        assertEquals(Vector3d(4.0, -2.0, 1.0), wind)
+        assertEquals(Vector3d(-1.0, 2.0, 0.5), current)
+    }
+
+    @Test
+    fun `stopped rotors exert passive drag proportional to water density`() {
+        val velocity = Vector3d(0.0, 0.0, 8.0)
+        val physicsShip = ship(velocity = velocity)
+        for (sails in listOf(false, true)) {
+            val air = forces(propeller(sails, rpm = 0.0), physicsShip)
+            val water = forces(propeller(sails, rpm = 0.0, submersion = 1.0), physicsShip)
+            assertTrue(water.first.dot(velocity) < 0.0)
+            assertVectorEquals(Vector3d(air.first).mul(6.0), water.first)
+            assertVectorEquals(Vector3d(air.second).mul(6.0), water.second)
+        }
+    }
+
+    @Test
+    fun `fully submerged rotors ignore invalid air readings and treat nonfinite current as still water`() {
+        val velocity = Vector3d(0.0, 0.0, 8.0)
+        val expected = forces(propeller(false, submersion = 1.0), ship(velocity))
+        every { level.aerodynamicUtils.getAirDensityForY(any(), any()) } returns Double.NaN
+        val actual = forces(propeller(false, submersion = 1.0, waterFlow = Vector3d(Double.NaN)),
+            ship(velocity, wind = Vector3d(Double.NaN)))
+        assertTrue(expected.first.length() > 0.0)
+        assertEquals(expected, actual)
+    }
+
+    @Test
+    fun `disabled or invalid water density preserves exact dry loads and the remaining air contribution`() {
+        val wind = Vector3d(0.25, 1.0, -0.5)
+        val physicsShip = ship(velocity = Vector3d(-0.5, 0.25, 1.0), wind = wind)
+        val air = PropellerAerodynamics.Flow(physicsShip.transform.shipToWorld, physicsShip.centerOfMass,
+            physicsShip.velocity, physicsShip.angularVelocity, wind) { rho }
+        for (sails in listOf(false, true)) {
+            val expected = PropellerAerodynamics.prepare(propeller(sails), air, 0.0, 12.0, 1e12, 1e12)
+            for (gain in listOf(0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+                ClockworkConfig.SERVER.propeller.underwaterForceMultiplier = gain
+                val dry = forces(propeller(sails, submersion = 0.0, waterFlow = Vector3d(9.0)), physicsShip)
+                assertEquals(expected.force, dry.first)
+                assertEquals(expected.torque, dry.second)
+                val half = forces(propeller(sails, submersion = 0.5, waterFlow = wind), physicsShip)
+                assertVectorEquals(Vector3d(expected.force).mul(0.5), half.first)
+                assertVectorEquals(Vector3d(expected.torque).mul(0.5), half.second)
+                val submerged = forces(propeller(sails, submersion = 1.0), physicsShip)
+                assertVectorEquals(Vector3d(), submerged.first)
+                assertVectorEquals(Vector3d(), submerged.second)
+            }
+        }
+    }
+
+    @Test
+    fun `saved rotors default to air and queued updates replace both water fields`() {
+        val saved = ObjectMapper().readValue("""{"bearingSpeed":18.0}""", PropData::class.java)
+        assertEquals(0.0, saved.submersion)
+        assertNull(saved.waterFlow)
+
+        val current = Vector3d(0.0, 0.0, -1.0)
+        val id = controller.createApplier(PropCreateData(Vector3i(), Vector3d(0.0, 1.0, 0.0), 0.0, 18.0,
+            emptyList(), false, true, false, submersion = 2.0, waterFlow = current))
+        controller.pollChanges()
+        val data = controller.appliers.getValue(id)
+        assertEquals(1.0, data.submersion)
+        assertEquals(current, data.waterFlow)
+        val update = PropUpdateData(18.0, 0.0, false, true, emptyList(), submersion = 0.25)
+        controller.updateApplier(id, update)
+        controller.pollChanges()
+        assertEquals(0.25, data.submersion)
+        assertNull(data.waterFlow)
+        for (invalid in listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            data.updateData(update.copy(submersion = invalid))
+            assertEquals(0.0, data.submersion)
+        }
+    }
+
+    @Test
+    fun `tilted disc samples partial surface immersion and weights only the submerged currents`() {
+        SharedConstants.tryDetectVersion()
+        Bootstrap.bootStrap()
+        val water = mockk<FluidState> {
+            every { `is`(FluidTags.WATER) } returns true
+            every { getHeight(any(), any()) } returns 0.75f
+            every { getFlow(any(), any()) } answers {
+                if (secondArg<BlockPos>().y == 15) Vec3(0.0, 0.0, 1.0) else Vec3(1.0, 0.0, 0.0)
+            }
+        }
+        val wet = mockk<LevelChunkSection> {
+            every { hasOnlyAir() } returns false
+            every { getFluidState(any(), any(), any()) } returns water
+        }
+        val dry = mockk<LevelChunkSection> { every { hasOnlyAir() } returns true }
+        val chunk = mockk<LevelChunk> { every { sections } returns arrayOf(wet, dry) }
+        val chunks = mockk<ServerChunkCache> { every { getChunkNow(0, 0) } returns chunk }
+        var time = 1L
+        val world = mockk<ServerLevel> {
+            every { gameTime } answers { time }
+            every { minBuildHeight } returns 0
+            every { maxBuildHeight } returns 32
+            every { getSectionIndex(any()) } answers { firstArg<Int>() shr 4 }
+        }
+        val sampler = PropellerSubmersion(world, chunks)
+        val pos = BlockPos(100, 0, 100)
+        val tilt = Quaterniond().rotateX(PI / 2.0)
+        // The copter pivot puts the hub at y = 15.625, halfway through the surface band.
+        val shipToWorld = Matrix4d().translation(-92.0, 15.0875, -93.0)
+        assertTrue(sampler.shouldSample(pos))
+        sampler.sample(pos, Direction.UP, tilt, 4.0, shipToWorld)
+        assertFalse(sampler.shouldSample(pos))
+        assertEquals(0.5, sampler.submersion, 1e-12)
+        val firstCurrent = sampler.waterFlow!!
+        assertVectorEquals(Vector3d(2.0 / 3.0, 0.0, 1.0 / 3.0), firstCurrent)
+        verify(exactly = 1) { chunks.getChunkNow(0, 0) }
+        verify(exactly = 3) { water.getHeight(any(), any()) }
+        verify(exactly = 6) { water.getFlow(any(), any()) }
+
+        time = 2L
+        assertTrue(sampler.shouldSample(pos))
+        every { water.getFlow(any(), any()) } returns Vec3.ZERO
+        sampler.sample(pos, Direction.UP, tilt, 0.25, shipToWorld)
+        assertEquals(0.5, sampler.submersion, 1e-12)
+        assertNull(sampler.waterFlow)
+        assertVectorEquals(Vector3d(2.0 / 3.0, 0.0, 1.0 / 3.0), firstCurrent)
+        verify(exactly = 4) { water.getHeight(any(), any()) }
+        time = 3L
+        assertFalse(sampler.shouldSample(pos))
+        time = 4L
+        assertTrue(sampler.shouldSample(pos))
+        every { chunks.getChunkNow(0, 0) } returns null
+        sampler.sample(pos, Direction.UP, tilt, 4.0, shipToWorld)
+        assertEquals(0.0, sampler.submersion)
+        assertNull(sampler.waterFlow)
     }
 
     @Test
@@ -366,14 +560,14 @@ class PropellerForceRegressionTest {
 
     @Test
     fun `physics tick applies the solved force and moment at the center of mass`() {
-        for (sails in listOf(true, false)) {
+        for (sails in listOf(true, false)) for (submersion in listOf(0.0, 1.0)) {
             val physicsShip = ship()
             val flow = PropellerAerodynamics.Flow(physicsShip.transform.shipToWorld, physicsShip.centerOfMass,
-                physicsShip.velocity, physicsShip.angularVelocity, Vector3d()) { rho }
+                physicsShip.velocity, physicsShip.angularVelocity, Vector3d()) { if (submersion == 1.0) rho * 6.0 else rho }
             val prepared = PropellerAerodynamics.prepare(propeller(sails), flow, 0.0, 12.0, 1e12, 1e12)
             val expected = PropellerImpulseSolver.solve(listOf(prepared), physicsShip.mass, physicsShip.momentOfInertia)
             val tickingController = PropellerController()
-            tickingController.appliers[0] = propeller(sails)
+            tickingController.appliers[0] = propeller(sails, submersion = submersion)
             tickingController.physTick(physicsShip, level)
             verify(exactly = 1) { physicsShip.applyWorldForceToBodyPos(
                 match { it.distance(expected.first) < 1e-8 }, match { it.lengthSquared() == 0.0 }
@@ -450,10 +644,11 @@ class PropellerForceRegressionTest {
     }
 
     private fun propeller(
-        sails: Boolean, rpm: Double = 60.0, pitch: Double = -15.0, position: Vector3ic = Vector3i()
+        sails: Boolean, rpm: Double = 60.0, pitch: Double = -15.0, position: Vector3ic = Vector3i(),
+        submersion: Double = 0.0, waterFlow: Vector3dc? = null
     ) = PropData(
         position, Vector3d(0.0, 0.0, 1.0), 0.0, rpm * 0.3,
-        listOf(Vector3i(1, 0, 0)), false, true, sails, listOf(BladeData(false, pitch, 1.0))
+        listOf(Vector3i(1, 0, 0)), false, true, sails, listOf(BladeData(false, pitch, 1.0)), submersion, waterFlow
     ).apply {
         // Start collective pitch at its static target to isolate each force invariant.
         currentBladePitch = Math.toRadians(4.0).toFloat().toDouble()

@@ -103,7 +103,8 @@ import org.valkyrienskies.clockwork.content.logistics.gas.pockets.nozzle.GasNozz
 import org.valkyrienskies.clockwork.content.logistics.gas.pump.PumpDuctBlock
 import org.valkyrienskies.clockwork.content.logistics.gas.redstone.RedstoneDuctBlock
 import org.valkyrienskies.clockwork.content.logistics.gas.storage.tank.DuctTankBlock
-import org.valkyrienskies.clockwork.content.logistics.gas.storage.tank.DuctTankModel
+import org.valkyrienskies.clockwork.content.logistics.gas.storage.tank.DuctTankItem
+import org.valkyrienskies.clockwork.platform.PlatformUtils
 import org.valkyrienskies.clockwork.content.logistics.gas.valve.SmartValveBlockEntity
 import org.valkyrienskies.clockwork.content.logistics.gas.valve.ValveDuctBlock
 import org.valkyrienskies.clockwork.content.logistics.solid.delivery.cannon.DeliveryCannonBlock
@@ -210,7 +211,7 @@ object ClockworkBlocks {
             .initialProperties { SharedProperties.stone() }
             .transform(axeOrPickaxe())
             .properties {
-                it.lightLevel { state: BlockState? -> PhysBearingBlock.getLight(state) }
+                it.forceSolidOn().lightLevel { state: BlockState? -> PhysBearingBlock.getLight(state) }
             }
             .addLayer { Supplier { RenderType.cutout() } }
             .blockstate { c: DataGenContext<Block?, GimbalBearingBlock>, p: RegistrateBlockstateProvider ->
@@ -618,8 +619,8 @@ object ClockworkBlocks {
         .properties { it.noOcclusion() }
         .transform(displaySource(ClockworkDisplaySources.KNODE))
         //.onRegister(connectedTextures { DuctTankCTBehaviour(ClockworkSpriteShifts.DUCT_TANK, ClockworkSpriteShifts.DUCT_TANK_TOP, AllSpriteShifts.FLUID_TANK_INNER) })
-        .onRegister(ClockworkRegistrate.blockModel { NonNullFunction<BakedModel, BakedModel> { originalModel: BakedModel -> DuctTankModel(originalModel) } })
-        .item()
+        .onRegister(ClockworkRegistrate.blockModel { NonNullFunction<BakedModel, BakedModel> { originalModel: BakedModel -> PlatformUtils.createDuctTankModel(originalModel) } })
+        .item(::DuctTankItem)
         .tab(ClockworkMod.GAS_CREATIVE_TABINFO)
         .build()
         .register()
@@ -1095,7 +1096,7 @@ object ClockworkBlocks {
             properties!!
         )
     }
-        .initialProperties { Blocks.HONEY_BLOCK }
+        .initialProperties { Blocks.SLIME_BLOCK }
         .addLayer { Supplier { RenderType.translucent() } }
         .item()
         .tab(ClockworkMod.PHYSICAL_CREATIVE_TABINFO)

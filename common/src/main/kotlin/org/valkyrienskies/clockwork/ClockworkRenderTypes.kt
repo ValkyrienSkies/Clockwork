@@ -47,6 +47,7 @@ class ClockworkRenderTypes(
 
         private val TEX = ResourceLocation("minecraft", "textures/misc/white.png")
         private val BEAM_TEX = ResourceLocation(ClockworkMod.MOD_ID, "textures/effects/beam.png")
+        private val METEOR_TRAIL_TEXTURE = ResourceLocation(ClockworkMod.MOD_ID, "textures/effects/meteor_trail.png")
 
         val SKID_MARKS = tireMarks(TEX)
         val NOZZLE_HEAT: RenderType = create(
@@ -174,7 +175,7 @@ class ClockworkRenderTypes(
             CompositeState.builder()
                 .setShaderState(ShaderStateShard(::meteorGlow))
                 .setTextureState(TextureStateShard(TextureAtlas.LOCATION_BLOCKS, false, false))
-                .setTransparencyState(ADDITIVE_TRANSPARENCY)
+                .setTransparencyState(TRANSLUCENT_TRANSPARENCY)
                 .setCullState(NO_CULL)
                 .setLightmapState(LIGHTMAP)
                 .setOverlayState(NO_OVERLAY)
@@ -214,7 +215,7 @@ class ClockworkRenderTypes(
                 .setShaderState(ShaderStateShard(::meteorHeatShield))
                 .setTextureState(TextureStateShard(TextureAtlas.LOCATION_BLOCKS, false, false))
                 .setTransparencyState(TRANSLUCENT_TRANSPARENCY)
-                .setCullState(NO_CULL)
+                .setCullState(CULL)
                 .setLightmapState(NO_LIGHTMAP)
                 .setOverlayState(NO_OVERLAY)
                 .setWriteMaskState(COLOR_WRITE)
@@ -230,9 +231,9 @@ class ClockworkRenderTypes(
             true,
             CompositeState.builder()
                 .setShaderState(ShaderStateShard(::meteorTrail))
-                .setTextureState(TextureStateShard(ResourceLocation("minecraft", "textures/atlas/blocks.png"), false, false))
+                .setTextureState(TextureStateShard(METEOR_TRAIL_TEXTURE, false, false))
                 .setTransparencyState(TRANSLUCENT_TRANSPARENCY)
-                .setCullState(NO_CULL)
+                .setCullState(CULL)
                 .setLightmapState(NO_LIGHTMAP)
                 .setOverlayState(NO_OVERLAY)
                 .setWriteMaskState(COLOR_WRITE)
@@ -347,7 +348,15 @@ class ClockworkRenderTypes(
                 .createCompositeState(true)
         )
 
-        val METEOR_TRAIL: RenderType = RenderType.entityTranslucent(ResourceLocation(ClockworkMod.MOD_ID, "textures/effects/meteor_trail.png"))
+        private val METEOR_SHIELD_COMPAT = RenderType.entityTranslucentEmissive(TextureAtlas.LOCATION_BLOCKS, false)
+        val METEOR_TRAIL: RenderType = RenderType.entityTranslucentEmissive(METEOR_TRAIL_TEXTURE, false)
+        fun meteorGlowType(shaderPack: Boolean): RenderType =
+            if (shaderPack || meteorGlow() == null) softEnergyType() else METEOR_GLOW
+        fun meteorHeatShieldType(shaderPack: Boolean): RenderType =
+            if (shaderPack || meteorHeatShield() == null) METEOR_SHIELD_COMPAT else METEOR_HEAT_SHIELD
+        fun meteorTrailType(shaderPack: Boolean): RenderType =
+            if (shaderPack || meteorTrail() == null) METEOR_TRAIL else METEOR_PLUME
+
         val METEOR_PLASMA: RenderType = RenderType.entityTranslucent(ResourceLocation(ClockworkMod.MOD_ID, "textures/effects/meteor_plasma.png"))
     }
 }

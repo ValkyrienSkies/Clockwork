@@ -13,11 +13,16 @@ import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorFa
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorFunction
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorOperation
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorOperationRuntime
+import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorScheduler
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.ThinkableItem
 import kotlin.math.roundToInt
 
 enum class PlottingKind { FUNCTION, CONSTANT, INPUT, OUTPUT, RELAY }
 enum class PlottingConnection { THINKABLE, LINK, ADJACENT }
+
+internal fun PlottingConnection.transmit(value: Double): Double =
+    if (this != PlottingConnection.LINK) value
+    else if (value.isFinite()) value.coerceIn(0.0, 15.0).roundToInt().toDouble() else 0.0
 
 data class PlottingInput(
     val source: Int? = null,
@@ -113,6 +118,12 @@ data class PlottingNode(
         if (worldPos.relative(towardSource) != source.worldPos) return false
         return if (source.kind == PlottingKind.RELAY) source.worldDirection(0) != towardSource.opposite
             else source.worldDirection(-1) == towardSource.opposite
+    }
+
+    internal fun canConnect(source: PlottingNode, port: Int): Boolean = source.hasOutput && when (input(port).connection) {
+        PlottingConnection.LINK -> kind != PlottingKind.RELAY && source.kind != PlottingKind.RELAY
+        PlottingConnection.ADJACENT -> touches(source, port)
+        PlottingConnection.THINKABLE -> source.kind == PlottingKind.CONSTANT || cableInRange(source, this, port)
     }
 }
 
@@ -242,43 +253,66 @@ class PlottingSimulation {
     }
 
     fun tick(plan: PlottingPlan) {
-        val snapshot = values.toMutableMap()
-        plan.nodes.filter { it.kind == PlottingKind.CONSTANT || it.kind == PlottingKind.INPUT }
-            .forEach { snapshot[it.id] = inputValue(it) }
+        val previous = values
         val nodes = plan.nodes.associateBy { it.id }
-        val relayValues = mutableMapOf<Int, Double>()
-        val next = mutableMapOf<Int, Double>()
-        for (node in plan.nodes) {
-            val inputs = DoubleArray(node.inputCount) { sample(node, it, nodes, snapshot, relayValues) }
-            next[node.id] = when (node.kind) {
-                PlottingKind.FUNCTION -> runtimes.getOrPut(node.id) { CombobulatorOperationRuntime() }
-                    .apply { tick(node.operation, inputs) }.output
-                PlottingKind.CONSTANT, PlottingKind.INPUT -> inputValue(node)
-                PlottingKind.OUTPUT, PlottingKind.RELAY -> inputs[0]
+        val relayInputs = mutableMapOf<Int, PlottingInput>()
+        val disconnected = PlottingInput(constant = Double.NaN)
+
+        fun resolveInput(sink: PlottingNode, port: Int): PlottingInput {
+            val binding = sink.input(port)
+            val id = binding.source ?: return binding
+            val source = nodes[id]
+            if (source == null || !sink.canConnect(source, port)) {
+                return if (binding.connection == PlottingConnection.LINK && sink.kind != PlottingKind.RELAY)
+                    PlottingInput(constant = 0.0) else disconnected
+            }
+            if (source.kind != PlottingKind.RELAY) return binding
+            // A second visit before the relay's input resolves closes a cycle.
+            relayInputs.putIfAbsent(id, disconnected)?.let { return it }
+            return resolveInput(source, 0).also { relayInputs[id] = it }
+        }
+
+        val ports = plan.nodes.associate { node -> node.id to List(node.inputCount) { resolveInput(node, it) } }
+        val batches = CombobulatorScheduler.schedule(
+            nodes = plan.nodes.filter { it.kind != PlottingKind.RELAY },
+            dependencies = { node -> ports.getValue(node.id).mapNotNull { nodes[it.source] } },
+            isSequential = { node -> node.kind == PlottingKind.FUNCTION && node.operation.function.sequential },
+        )
+
+        val current = mutableMapOf<Int, Double>()
+        fun sample(binding: PlottingInput, preTickReads: Set<PlottingNode>): Double {
+            val id = binding.source ?: return binding.constant
+            val source = nodes.getValue(id)
+            val value = if (source in preTickReads) preTickValue(source, previous) else current[id] ?: Double.NaN
+            return binding.connection.transmit(value)
+        }
+
+        for (batch in batches) {
+            val sampled = batch.nodes.map { node ->
+                val inputs = DoubleArray(3)
+                ports.getValue(node.id).forEachIndexed { index, binding -> inputs[index] = sample(binding, batch.preTickReads) }
+                node to inputs
+            }
+            for ((node, inputs) in sampled) {
+                current[node.id] = when (node.kind) {
+                    PlottingKind.FUNCTION -> runtimes.getOrPut(node.id) { CombobulatorOperationRuntime() }
+                        .apply { tick(node.operation, inputs) }.output
+                    PlottingKind.CONSTANT, PlottingKind.INPUT -> inputValue(node)
+                    PlottingKind.OUTPUT, PlottingKind.RELAY -> inputs[0]
+                }
             }
         }
-        values = next
+        for (node in plan.nodes) {
+            if (node.kind == PlottingKind.RELAY) current[node.id] = sample(ports.getValue(node.id).single(), emptySet())
+        }
+        values = current
         ticks++
     }
 
-    private fun sample(sink: PlottingNode, port: Int, nodes: Map<Int, PlottingNode>, snapshot: Map<Int, Double>,
-                       relayValues: MutableMap<Int, Double>): Double {
-        val binding = sink.input(port)
-        val id = binding.source ?: return binding.constant
-        val source = nodes[id]?.takeIf { it.hasOutput }
-        if (binding.connection == PlottingConnection.LINK) {
-            if (sink.kind == PlottingKind.RELAY) return Double.NaN
-            val value = snapshot[id]
-            return if (source == null || source.kind == PlottingKind.RELAY || value == null || !value.isFinite()) 0.0
-                else value.coerceIn(0.0, 15.0).roundToInt().toDouble()
+    private fun preTickValue(source: PlottingNode, previous: Map<Int, Double>): Double {
+        if (source.kind == PlottingKind.FUNCTION && source.operation.function == CombobulatorFunction.DELAY) {
+            return runtimes[source.id]?.peekDelayOutput(source.operation) ?: 0.0
         }
-        if (source == null) return Double.NaN
-        if (binding.connection == PlottingConnection.ADJACENT && !sink.touches(source, port)) return Double.NaN
-        if (binding.connection == PlottingConnection.THINKABLE && source.kind != PlottingKind.CONSTANT &&
-            !cableInRange(source, sink, port)) return Double.NaN
-        if (source.kind != PlottingKind.RELAY) return snapshot[id] ?: Double.NaN
-        relayValues[id]?.let { return it }
-        relayValues[id] = Double.NaN
-        return sample(source, 0, nodes, snapshot, relayValues).also { relayValues[id] = it }
+        return previous[source.id] ?: 0.0
     }
 }
