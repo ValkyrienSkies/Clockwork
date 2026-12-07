@@ -722,6 +722,7 @@ object ClockworkBlocks {
         .initialProperties { SharedProperties.netheriteMetal() }
         .addLayer { Supplier { RenderType.cutoutMipped() } }
         .properties { it.noOcclusion() }
+        .tag(AllTags.AllBlockTags.SAFE_NBT.tag)
 //        .blockstate { c: DataGenContext<Block?, RedstoneDuctBlock>, p: RegistrateBlockstateProvider ->
 //            BlockStateGen.axisBlock(c, p, { AssetLookup.partialBaseModel(c, p, "redstone_duct") })
 //        }

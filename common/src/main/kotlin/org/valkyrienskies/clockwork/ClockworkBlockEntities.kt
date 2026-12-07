@@ -25,6 +25,7 @@ import com.tterrag.registrate.util.entry.BlockEntityEntry
 import com.tterrag.registrate.util.nullness.NonNullFunction
 import dev.engine_room.flywheel.lib.model.Models
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider
+import com.simibubi.create.foundation.blockEntity.renderer.SmartBlockEntityRenderer
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.world.level.block.entity.BlockEntityType
@@ -603,6 +604,8 @@ object ClockworkBlockEntities {
             )
         }
         .validBlocks(ClockworkBlocks.REDSTONE_DUCT)
+        // Renders the redstone link frequency items and slot outlines on the brass plate.
+        .renderer { NonNullFunction { context -> SmartBlockEntityRenderer<RedstoneDuctBlockEntity>(context) } }
         .register()
 
     @JvmField

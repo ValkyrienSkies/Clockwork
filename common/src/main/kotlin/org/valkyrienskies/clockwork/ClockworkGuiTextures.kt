@@ -33,6 +33,21 @@ enum class ClockworkGuiTextures(
 
     SMART_DUCT_BG("smart_duct", 0,0,165, 73),
 
+    REDSTONE_DUCT_BG("redstone_duct", 0, 0, 222, 132),
+    REDSTONE_DUCT_SELECTOR_WIDE("redstone_duct", 0, 136, 106, 18),
+    REDSTONE_DUCT_SELECTOR_NARROW("redstone_duct", 110, 136, 88, 18),
+    REDSTONE_DUCT_FIELD_WIDE("redstone_duct", 0, 158, 176, 18),
+    REDSTONE_DUCT_FIELD_WIDE_FOCUSED("redstone_duct", 0, 180, 176, 18),
+    REDSTONE_DUCT_FIELD_HALF("redstone_duct", 0, 202, 86, 18),
+    REDSTONE_DUCT_FIELD_HALF_FOCUSED("redstone_duct", 90, 202, 86, 18),
+    REDSTONE_DUCT_LAMP_OFF("redstone_duct", 0, 224, 12, 12),
+    REDSTONE_DUCT_LAMP_DIM("redstone_duct", 16, 224, 12, 12),
+    REDSTONE_DUCT_LAMP_BRIGHT("redstone_duct", 32, 224, 12, 12),
+    REDSTONE_DUCT_ICON_THRESHOLD("redstone_duct", 48, 224, 16, 16),
+    REDSTONE_DUCT_ICON_ANALOG("redstone_duct", 64, 224, 16, 16),
+    REDSTONE_DUCT_RADIO_LINKED("redstone_duct", 80, 224, 12, 12),
+    REDSTONE_DUCT_RADIO_UNLINKED("redstone_duct", 96, 224, 12, 12),
+
     COMMAND_SEAT("command_seat", 173, 159),
     WANDER_TOOL_BACKGROUND("overlay", 0, 0, 16, 16),
 

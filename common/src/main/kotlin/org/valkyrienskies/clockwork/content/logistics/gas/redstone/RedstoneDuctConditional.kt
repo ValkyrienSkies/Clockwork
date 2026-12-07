@@ -2,23 +2,65 @@ package org.valkyrienskies.clockwork.content.logistics.gas.redstone
 
 import net.createmod.catnip.nbt.NBTHelper
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.Tag
 import net.minecraft.resources.ResourceLocation
 import org.valkyrienskies.kelvin.api.DuctNetwork
 import org.valkyrienskies.kelvin.api.DuctNodePos
 import org.valkyrienskies.kelvin.api.GasType
+import org.valkyrienskies.kelvin.impl.client.DuctNetworkClient
 import org.valkyrienskies.kelvin.impl.registry.GasTypeRegistry
+import kotlin.math.roundToInt
 
-class RedstoneDuctConditional (var type: ConditionalType, var moreThan: Boolean,
-                               var comparisonValue: Double, var filter: List<GasType> = listOf(), var filterBlacklist: Boolean = true) {
+/**
+ * Rule evaluated by a Redstone Duct.
+ *
+ * [OutputMode.THRESHOLD]: emits 15 while the measurement is above ([moreThan]) or below [comparisonValue], else 0.
+ * [OutputMode.ANALOG]: maps the measurement linearly from [comparisonValue] (min) to [rangeEnd] (max) onto 0..15,
+ * rising when [moreThan] is true and falling otherwise.
+ */
+class RedstoneDuctConditional(
+    var type: ConditionalType,
+    var moreThan: Boolean,
+    var comparisonValue: Double,
+    var filter: List<GasType> = listOf(),
+    var filterBlacklist: Boolean = true,
+    var outputMode: OutputMode = OutputMode.THRESHOLD,
+    var rangeEnd: Double = 0.0,
+) {
 
+    fun passes(network: DuctNetwork<*>, ductNodePos: DuctNodePos): Boolean = signalStrength(network, ductNodePos) > 0
 
-    fun passes(network: DuctNetwork<*>, ductNodePos: DuctNodePos): Boolean {
-        val value = measurement(network, ductNodePos) ?: return false
-        return (moreThan && value > comparisonValue) || (!moreThan && value < comparisonValue)
+    fun signalStrength(network: DuctNetwork<*>, ductNodePos: DuctNodePos): Int {
+        val value = measurement(network, ductNodePos) ?: return 0
+        return strengthFor(value)
+    }
+
+    /** Pure mapping from a measured value to a 0..15 redstone strength using this rule. */
+    fun strengthFor(value: Double): Int {
+        if (type.isNone() || !value.isFinite()) return 0
+        return when (outputMode) {
+            OutputMode.THRESHOLD -> if ((moreThan && value > comparisonValue) || (!moreThan && value < comparisonValue)) 15 else 0
+            OutputMode.ANALOG -> {
+                val min = comparisonValue
+                val max = rangeEnd
+                if (!min.isFinite() || !max.isFinite()) return 0
+                val fraction = if (max == min) {
+                    if (value >= min) 1.0 else 0.0
+                } else {
+                    ((value - min) / (max - min)).coerceIn(0.0, 1.0)
+                }
+                val scaled = if (moreThan) fraction else 1.0 - fraction
+                (scaled * 15.0).roundToInt().coerceIn(0, 15)
+            }
+        }
     }
 
     fun measurement(network: DuctNetwork<*>, ductNodePos: DuctNodePos): Double? {
-        if (type.isNone() || network.getNodeAt(ductNodePos) == null) return null
+        if (type.isNone()) return null
+        // DuctNetworkClient does not store server DuctNode instances, only synced DuctNodeInfo.
+        val exists = if (network is DuctNetworkClient) network.nodeInfo[ductNodePos] != null
+            else network.getNodeAt(ductNodePos) != null
+        if (!exists) return null
         val gasMasses = network.getGasMassAt(ductNodePos)
         val filteredGasMasses = gasMasses.filter { (filter.contains(it.key) && !filterBlacklist) || (!filter.contains(it.key) && filterBlacklist)  }
 
@@ -42,6 +84,9 @@ class RedstoneDuctConditional (var type: ConditionalType, var moreThan: Boolean,
 
     }
 
+    fun copy(): RedstoneDuctConditional =
+        RedstoneDuctConditional(type, moreThan, comparisonValue, filter.toList(), filterBlacklist, outputMode, rangeEnd)
+
     fun serialize(tag: CompoundTag): CompoundTag {
         NBTHelper.writeEnum(tag, "ConditionalType", type)
         tag.putBoolean("MoreThan", moreThan)
@@ -51,6 +96,8 @@ class RedstoneDuctConditional (var type: ConditionalType, var moreThan: Boolean,
         filter.forEach { filterTag.putString(it.name, it.resourceLocation.toString()) }
         tag.put("FilterList", filterTag)
         tag.putBoolean("FilterBlacklist", filterBlacklist)
+        NBTHelper.writeEnum(tag, "OutputMode", outputMode)
+        tag.putDouble("RangeEnd", rangeEnd)
 
         return tag
     }
@@ -74,8 +121,17 @@ class RedstoneDuctConditional (var type: ConditionalType, var moreThan: Boolean,
                 }
             }
             val blacklist = tag.getBoolean("FilterBlacklist")
-            return RedstoneDuctConditional(type, moreThan, comparisonValue, filter, blacklist)
+            // Older ducts predate output modes; they were always binary threshold ducts.
+            val outputMode = if (tag.contains("OutputMode", Tag.TAG_STRING.toInt()))
+                NBTHelper.readEnum(tag, "OutputMode", OutputMode::class.java) else OutputMode.THRESHOLD
+            val rangeEnd = if (tag.contains("RangeEnd", Tag.TAG_ANY_NUMERIC.toInt())) tag.getDouble("RangeEnd") else 0.0
+            return RedstoneDuctConditional(type, moreThan, comparisonValue, filter, blacklist, outputMode, rangeEnd)
         }
+    }
+
+    enum class OutputMode {
+        THRESHOLD,
+        ANALOG,
     }
 
     enum class ConditionalType {

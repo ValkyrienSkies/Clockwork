@@ -84,7 +84,7 @@ internal object VdexSafeNbt {
                 Direction.entries.forEach { keep("DuctEdgeType${it.name}") }
             }
             is DuctTankBlockEntity -> keep("Height", "Width", "Controller")
-            is RedstoneDuctBlockEntity -> keep("Conditional")
+            is RedstoneDuctBlockEntity -> keep("Conditional", "FrequencyFirst", "FrequencyLast")
             is ValveDuctBlockEntity -> keep("Pointer")
             is CreativeGeneratorBlockEntity -> keep("GasValues", "Temperature")
             is CombobulatorBlockEntity -> keep("Program")
