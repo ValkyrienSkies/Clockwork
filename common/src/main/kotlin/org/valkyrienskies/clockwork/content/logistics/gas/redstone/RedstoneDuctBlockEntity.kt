@@ -12,7 +12,6 @@ import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.MutableComponent
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.Level
-import net.minecraft.world.level.block.RotatedPillarBlock
 import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.level.block.state.BlockState
 import org.valkyrienskies.clockwork.ClockworkLang
@@ -31,7 +30,7 @@ import java.util.Locale
 
 class RedstoneDuctBlockEntity(type: BlockEntityType<*>?, pos: BlockPos, state: BlockState) : KNodeBlockEntity(type, pos, state), IConnectable, IThinkable {
 
-    override fun providesThinkable(side: Direction) = side.axis != blockState.getValue(RotatedPillarBlock.AXIS)
+    override fun providesThinkable(side: Direction) = side.axis != RedstoneDuctBlock.getDuctAxis(blockState)
     override fun thinkablePortName(side: Direction): Component? = if (providesThinkable(side))
         Component.translatable("thinkable.vs_clockwork.port.gas.${conditional?.type?.name?.lowercase() ?: "none"}") else null
     override fun thinkableValue(side: Direction): Double? {

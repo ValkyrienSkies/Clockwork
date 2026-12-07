@@ -1,15 +1,54 @@
 {
   "variants": {
-    "axis=x": {
+    "facing=up,axis_along_first=false": {
+      "model": "vs_clockwork:block/redstone_duct/block"
+    },
+    "facing=up,axis_along_first=true": {
       "model": "vs_clockwork:block/redstone_duct/block",
       "y": 90
     },
-    "axis=y": {
+    "facing=down,axis_along_first=false": {
+      "model": "vs_clockwork:block/redstone_duct/block",
+      "x": 180
+    },
+    "facing=down,axis_along_first=true": {
+      "model": "vs_clockwork:block/redstone_duct/block",
+      "x": 180,
+      "y": 90
+    },
+    "facing=north,axis_along_first=false": {
       "model": "vs_clockwork:block/redstone_duct/block",
       "x": 90
     },
-    "axis=z": {
-      "model": "vs_clockwork:block/redstone_duct/block"
+    "facing=north,axis_along_first=true": {
+      "model": "vs_clockwork:block/redstone_duct/block_side",
+      "y": 270
+    },
+    "facing=east,axis_along_first=false": {
+      "model": "vs_clockwork:block/redstone_duct/block_side"
+    },
+    "facing=east,axis_along_first=true": {
+      "model": "vs_clockwork:block/redstone_duct/block",
+      "x": 90,
+      "y": 90
+    },
+    "facing=south,axis_along_first=false": {
+      "model": "vs_clockwork:block/redstone_duct/block",
+      "x": 90,
+      "y": 180
+    },
+    "facing=south,axis_along_first=true": {
+      "model": "vs_clockwork:block/redstone_duct/block_side",
+      "y": 90
+    },
+    "facing=west,axis_along_first=false": {
+      "model": "vs_clockwork:block/redstone_duct/block_side",
+      "y": 180
+    },
+    "facing=west,axis_along_first=true": {
+      "model": "vs_clockwork:block/redstone_duct/block",
+      "x": 90,
+      "y": 270
     }
   }
 }
