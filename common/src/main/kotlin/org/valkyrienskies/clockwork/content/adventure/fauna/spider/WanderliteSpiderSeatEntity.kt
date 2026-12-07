@@ -31,7 +31,8 @@ class WanderliteSpiderSeatEntity(type: EntityType<*>, level: Level) : SeatEntity
         this.steer = steer
         this.sprinting = sprinting
         lastInput = level().gameTime
-        if (hopping && !jumpHeld) jump = lastInput
+        // Every press gets a fresh id, even when two land in the same server tick.
+        if (hopping && !jumpHeld) jump = maxOf(lastInput, jump + 1)
         jumpHeld = hopping
     }
 

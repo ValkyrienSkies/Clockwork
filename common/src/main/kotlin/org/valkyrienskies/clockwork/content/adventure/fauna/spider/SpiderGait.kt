@@ -76,21 +76,25 @@ internal class SpiderGait {
         val ventral = up.negate(Vector3d())
         for (slot in SpiderLeg.entries) ship.kinematics.toWorld.transformPosition(slot.hip(cmd.core, cmd.facing), feet[slot.ordinal].hip)
         val overspeed = hypot(velocity.x(), velocity.z()) > flightSpeed
-        val rapid = overspeed || abs(velocity.y()) > 2.5
-        val planted = if (!rapid) supports.size else supports.count {
+        val quick = overspeed || abs(velocity.y()) > 2.5
+        // An upright fall reaches for the floor early, so the legs catch it before the core hits uneven ground.
+        val falling = !overspeed && velocity.y() < -2.5 && up.y() > 0.55 && !released && !swimming
+        val rapid = quick && !falling
+        val floorProbe = floorOnly || falling
+        val planted = if (!quick) supports.size else supports.count {
             val foot = feet[it.slot.ordinal]
             val anchor = foot.hold?.position(level)
             anchor != null && foot.hip.distanceSquared(anchor) <= reach * reach
         }
         val unsupported = planted == 0 || overspeed && planted < 3
-        val canPlant = !released && (swimming || !unsupported || !rapid &&
+        val canPlant = !released && (swimming || falling || !unsupported || !rapid &&
             level.rayCast(center, if (!floorOnly && up.y() in -0.15..0.7) ventral else DOWN, reach * 0.9, ship.id) != null)
-        wallAhead = if (canPlant && seekWall && up.y() > 0.45)
+        wallAhead = if (canPlant && !falling && seekWall && up.y() > 0.45)
             level.rayCast(center, moveDir, 3.8 * scale + 0.55 * travel.dot(moveDir).coerceAtLeast(0.0), ship.id)
                 ?.takeIf { it.hitNormal.y() in -0.15..0.5 && it.hitNormal.dot(moveDir) < -0.55 &&
                     isTallWall(level, ship, Vector3d(center).fma(it.distance, moveDir), it) }
         else null
-        val descending = canPlant && !floorOnly && !swimming && (up.y() < 0.72 || surface.y() < 0.72) && moveDir.y() < 0.15
+        val descending = canPlant && !floorProbe && !swimming && (up.y() < 0.72 || surface.y() < 0.72) && moveDir.y() < 0.15
         val floorAhead = descending && level.rayCast(Vector3d(center).fma(0.65 * scale, moveDir).add(0.0, 0.5 * scale, 0.0),
             DOWN, 3.1 * scale, ship.id)?.hitNormal?.y()?.let { it > 0.65 } == true
         var landed = false
@@ -111,7 +115,7 @@ internal class SpiderGait {
             val row = if (cmd.throttle < 0 && cmd.target == null) -slot.row else slot.row
             val floor = if (descending && (row > 0 || row == 0 && floorAhead))
                 landingFloor(level, ship, point, center, up, moveDir, foot.hip, floorAhead, reach, scale) else null
-            val candidate = if (floorOnly) probe(level, ship, Vector3d(point.x, center.y() + 0.5 * scale, point.z),
+            val candidate = if (floorProbe) probe(level, ship, Vector3d(point.x, center.y() + 0.5 * scale, point.z),
                 DOWN, reach + scale, foot.hip, reach, floorOnly = true)
             else floor ?: foothold(level, ship, row, point, up, moveDir, ventral, seekWall, scale, foot.hip, reach)
                 ?: if (lead.lengthSquared() > 0.05 * scale * scale)

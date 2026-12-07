@@ -46,10 +46,13 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
     private var collapsed = initiallyCollapsed
     private var lastJump = 0L
     private var lastBite = 0L
-    private var hopTime = 0.0
+    private var jumpBufferTime = 0.0
     private var lungeTime = 0.0
     private var hopCooldown = 0.0
     private var releaseTime = 0.0
+    private var landingCushionTime = 0.0
+    private var maxFallSpeed = 0.0
+    private var cushioning = false
     private var wallDetached = false
     private var wallTransitionTime = 0.0
     private var stuckTime = 0.0
@@ -131,7 +134,7 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
         val lead = Vector3d(relativeVelocity)
         lead.fma(-lead.dot(normal), normal).lerp(Vector3d(oldForward).mul(stride * if (swimming) swimSpeed else surfaceSpeed(speed)), 0.55)
         val landing = up.y > 0.65 && velocity.y - deckVelocity.y < -4.0 * scale && !swimming
-        if (!moving || landing) lead.zero()
+        if (!moving || landing || cushioning) lead.zero()
         val moveDir = Vector3d(oldForward).mul(if (throttle < 0.0) -1.0 else 1.0)
         releaseTime = maxOf(0.0, releaseTime - dt)
         val seekWall = !wallDetached && !collapsed && moving && !swimming && (abs(throttle) > 0.05 || prey != null && toTarget.y > scale)
@@ -152,7 +155,22 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
         val wrapping = up.y > -0.15 && (wallFeet > 0 && up.dot(surface) > 0.3 || wallTransitionTime > 0.0 && planted > 0)
         righting = !climbing && !wrapping && !swimming && releaseTime <= 0.0 && up.y < if (righting) 0.65 else 0.25
         val nearSurface = righting && physLevel.rayCast(center, DOWN, 2.2 * scale, ship.id) != null
+        val sinkRate = velocity.y - deckVelocity.y
+        val approach = Vector3d(velocity).sub(deckVelocity).dot(surface)
+        landingCushionTime = maxOf(0.0, landingCushionTime - dt)
+        if (swimming || collapsed || ship.isStatic) {
+            maxFallSpeed = 0.0
+            landingCushionTime = 0.0
+        } else if (planted == 0) {
+            maxFallSpeed = minOf(maxFallSpeed, sinkRate)
+        } else {
+            if (sinkRate < -4.5 * scale && approach < -4.5 * scale || maxFallSpeed < -6.5 * scale) landingCushionTime = 0.35
+            maxFallSpeed = 0.0
+        }
+        cushioning = !collapsed && !righting && !swimming && !climbing && planted > 0 &&
+            (landing || landingCushionTime > 0.0 || cushioning && abs(approach) >= 1.5)
         normal.lerp(if (swimming) UP else surface, 1.0 - exp(-9.0 * dt)).normalize()
+        if (cushioning) normal.lerp(UP, 1.0 - exp(-14.0 * dt)).normalize()
         val forward = tangentForward(up, facing, normal)
         val footForward = tangentForward(up, facing, surface)
         val polygon = SpiderSupportPolygon(supports, ship.kinematics.position, surface, footForward, scale)
@@ -192,10 +210,11 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
         val measured = if (planted == 0 || swimming || righting) load else ship.mass * demand / (capacity * planted)
         strain += (minOf(2.0, measured) - strain) * minOf(1.0, dt * 7.0)
         hopCooldown -= dt
-        hopTime -= dt
         lungeTime -= dt
-        val wallJump = jumpPressed && !ship.isStatic && !swimming && !collapsed && releaseTime <= 0.0 &&
-            (climbing || surface.y < 0.65)
+        jumpBufferTime = if (jumpPressed) 0.15 else maxOf(0.0, jumpBufferTime - dt)
+        val jumpReady = jumpBufferTime > 0.0 && !ship.isStatic && !swimming && !collapsed && releaseTime <= 0.0
+        val wallJump = jumpReady && (climbing || surface.y < 0.65)
+        val groundJump = jumpReady && !wallJump && !righting && planted >= 2 && strain < 0.85 && hopCooldown <= 0.0
         if (wallJump) {
             val impulse = Vector3d(surface).mul(3.6 - minOf(0.0, velocity.dot(surface)))
             impulse.y += maxOf(1.8, 2.0 - velocity.y)
@@ -203,11 +222,21 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
             releaseTime = 0.35
             wallDetached = true
             wallTransitionTime = 0.0
-            hopTime = 0.0
             hopCooldown = 0.8
-        } else if (jumpPressed && !collapsed && !swimming && balanced && strain < 0.75 && hopCooldown <= 0.0) {
-            hopTime = 0.12
-            hopCooldown = 0.8
+            jumpBufferTime = 0.0
+        } else if (groundJump) {
+            // One deterministic launch through the centre of mass: the same press always gives the same arc.
+            val jumpSpeed = 7.4 * sqrt(scale) * (1.0 - 0.35 * ((strain - 0.45) / 0.40).coerceIn(0.0, 1.0))
+            val impulse = Vector3d(UP).mul(maxOf(0.0, jumpSpeed - velocity.y + gravity * dt))
+            val ahead = Vector3d(forward.x, 0.0, forward.z)
+            if (throttle > 0.05 && ahead.lengthSquared() > 0.01) impulse.add(ahead.normalize(1.8 * throttle))
+            impulse.mul(ship.mass).capped(capacity * count * 0.25)
+            ship.applyWorldForce(impulse.div(dt))
+            releaseTime = 0.16
+            hopCooldown = 0.55
+            jumpBufferTime = 0.0
+            landingCushionTime = 0.0
+            cushioning = false
         }
         if (cmd.bite != lastBite && !collapsed && balanced && pounce == Pounce.IDLE) lungeTime = 0.14
         lastJump = cmd.jump
@@ -235,7 +264,7 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
             releaseTime = 0.15
             stuckTime = 0.0
         }
-        if (wallJump || unsticking) gait.release(up, scale)
+        if (wallJump || groundJump || unsticking) gait.release(up, scale)
 
         val yawRate = if (swimming) turn else turn + deckTurn
         val yawError = updateHeading(forward, oldNormal, yawRate, dt, (balanced || swimming) && !righting && !collapsed)
@@ -252,6 +281,11 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
                 val angular = up.cross(UP, Vector3d()).mul(22.0).fma(-8.0, ship.angularVelocity)
                 angular.y += 18.0 * yawError + 6.0 * turn
                 ship.applyWorldTorque(torqueFor(ship, angular.capped(24.0)).capped(capacity * count * scale))
+            } else if (!collapsed && !righting && planted > 0 && releaseTime <= 0.0 && cushioning) {
+                val underCore = physLevel.rayCast(center, DOWN, SpiderLeg.RIDE_HEIGHT * scale, ship.id)?.distance ?: Double.POSITIVE_INFINITY
+                val height = minOf(center.y - floorY, underCore)
+                applyLandingCushion(ship, height, wantedHeight - sag * scale, walking, velocity, up,
+                    gravity, capacity, count, scale)
             } else if (!collapsed && !righting && planted > 0 && releaseTime <= 0.0) {
                 val acceleration = walking.sub(tangentVelocity).mul(5.0)
                 if (rodeo) shake(acceleration, center, terrain.point, forward, tangentVelocity, scale)
@@ -259,10 +293,6 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
                 val maxSpring = if (landing) capacity * planted / ship.mass else 46.0 + 3.0 * maxOf(0.0, liftRate)
                 val approachSpeed = velocity.dot(surface) - liftRate * surface.y
                 var spring = (heightError * 36.0 - approachSpeed * 10.0 - grip).coerceIn(-gravity - 24.0, maxSpring)
-                if (hopTime > 0.0) {
-                    spring = maxOf(spring, 38.0)
-                    acceleration.fma(5.0, forward)
-                }
                 if (lungeTime > 0.0) acceleration.fma(22.0, forward)
                 if (pounce == Pounce.LAUNCH) {
                     acceleration.set(pounceDirection).mul((13.0 - velocity.dot(pounceDirection)).coerceIn(0.0, 10.0) * 5.5)
@@ -290,9 +320,32 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
             }
         }
         val recovering = !balanced && count >= 3 && load < 1.0
-        if (!collapsed && !righting && !swimming && releaseTime <= 0.0 && (recovering || moving && !landing))
+        if (!collapsed && !righting && !swimming && releaseTime <= 0.0 && !cushioning && (recovering || moving && !landing))
             gait.step(recovering, scale)
         pose = Pose(gait.positions(), strain, collapsed, pounce, actualSpeed, gait.touchdowns, bucks, heaves, rodeo, swimming, paddling)
+    }
+
+    // Hard landings brake straight up through the centre of mass; uneven foot lever arms would turn the shock into a flip.
+    private fun applyLandingCushion(ship: PhysShip, height: Double, restHeight: Double, walking: Vector3dc,
+                                    velocity: Vector3dc, up: Vector3dc, gravity: Double, capacity: Double,
+                                    count: Int, scale: Double) {
+        val supports = gait.supports
+        val planted = supports.size
+        if (planted == 0) return
+        val sink = maxOf(0.0, -velocity.y())
+        val room = maxOf(0.3 * scale, height - 0.8 * scale)
+        val brake = sink * sink / (2.0 * room)
+        val suspension = (restHeight - height) * 36.0 - velocity.y() * 10.0
+        val budget = capacity * planted
+        val acceleration = Vector3d(walking.x() - velocity.x(), 0.0, walking.z() - velocity.z()).mul(4.0)
+            .capped(0.35 * budget / ship.mass)
+        acceleration.y = (maxOf(brake, suspension) + gravity).coerceIn(0.0, budget / ship.mass)
+        val force = acceleration.mul(ship.mass).capped(budget)
+        ship.applyWorldForce(force)
+        val reaction = Vector3d(force).div(-planted.toDouble())
+        for (s in supports) if (!s.body.isStatic) s.body.applyWorldForce(reaction, s.foot)
+        val angular = up.cross(UP, Vector3d()).mul(45.0).fma(-12.0, ship.angularVelocity).capped(30.0)
+        ship.applyWorldTorque(torqueFor(ship, angular).capped(capacity * maxOf(planted, count) * SpiderLeg.REACH * scale))
     }
 
     private fun updateHeading(forward: Vector3dc, oldNormal: Vector3dc, yawRate: Double, dt: Double, steering: Boolean): Double {
