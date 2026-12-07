@@ -691,6 +691,17 @@
 
   "block.vs_clockwork.asteroid_block": "Debug Meteor Spawner",
   "item.vs_clockwork.asteroid_block": "Debug Meteor Spawner",
+  "vs_clockwork.meteor.shower_start": "A meteor shower is beginning.",
+  "vs_clockwork.meteor.shower_end": "The meteor shower has passed.",
+  "vs_clockwork.command.meteor.shower_started": "Started a meteor shower for %s seconds.",
+  "vs_clockwork.command.meteor.shower_stopped": "Stopped the meteor shower.",
+  "vs_clockwork.command.meteor.already_active": "A meteor shower is already active in this dimension.",
+  "vs_clockwork.command.meteor.already_inactive": "There is no active meteor shower in this dimension.",
+  "vs_clockwork.command.meteor.status_active": "The shower ends in %s seconds. The active meteor count is %s.",
+  "vs_clockwork.command.meteor.status_inactive": "No shower is active. The natural cooldown has %s seconds left. The active meteor count is %s.",
+  "vs_clockwork.command.meteor.spawned": "A meteor is forming at %s, %s, %s.",
+  "vs_clockwork.command.meteor.at_capacity": "This dimension has reached its limit of %s active meteors.",
+  "vs_clockwork.command.meteor.outside_border": "Choose a meteor entry position inside the world border.",
 
   "item.vs_clockwork.music_disc_wanderlust": "Repaired Music Disc",
   "item.vs_clockwork.music_disc_thinking_with_voxels": "Music Disc",

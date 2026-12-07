@@ -87,6 +87,9 @@ object ClockworkConfig {
         @ConfigCategory(title = "Magnet")
         val magnet = Magnet()
 
+        @ConfigCategory(title = "Meteor")
+        val meteor = Meteor()
+
         @ConfigCategory(title = "Physics Bearing")
         val physicsBearing = PhysicsBearing()
 
@@ -412,6 +415,62 @@ object ClockworkConfig {
         var magneticIronCores = true
     }
 
+    class Meteor {
+        @ConfigEntry(description = "Comma-separated dimension IDs where meteor showers can start naturally")
+        var allowedDimensions = "minecraft:overworld"
+
+        @ConfigEntry(description = "Chance of a meteor shower on an eligible night with players present", min = 0.0, max = 1.0)
+        var nightlyChance = 0.08
+
+        @ConfigEntry(description = "Minimum Minecraft days after a shower ends before another can start naturally", min = 0.0, max = 365.0)
+        var cooldownDays = 5
+
+        @ConfigEntry(description = "Default duration of a meteor shower in ticks", min = 1.0, max = 1728000.0)
+        var showerDurationTicks = 2400
+
+        @ConfigEntry(description = "Minimum ticks between meteors during a shower", min = 1.0, max = 24000.0)
+        var spawnIntervalMinTicks = 120
+
+        @ConfigEntry(description = "Maximum ticks between meteors during a shower", min = 1.0, max = 24000.0)
+        var spawnIntervalMaxTicks = 300
+
+        @ConfigEntry(description = "Maximum meteors being generated, assembled or flying in one dimension", min = 1.0, max = 32.0)
+        var maxActiveMeteors = 4
+
+        @ConfigEntry(description = "Minimum horizontal distance in blocks from a player to a shower meteor's landing target", min = 0.0, max = 1024.0)
+        var minSpawnDistance = 40
+
+        @ConfigEntry(description = "Maximum horizontal distance in blocks from a player to a shower meteor's landing target", min = 0.0, max = 1024.0)
+        var maxSpawnDistance = 140
+
+        @ConfigEntry(description = "Height in blocks above the player or terrain where a shower meteor enters", min = 16.0, max = 512.0)
+        var spawnAltitudeAbovePlayer = 120
+
+        @ConfigEntry(description = "Minimum meteor entry speed in meters per second", min = 1.0, max = 200.0)
+        var entrySpeedMin = 36.0
+
+        @ConfigEntry(description = "Maximum meteor entry speed in meters per second", min = 1.0, max = 200.0)
+        var entrySpeedMax = 54.0
+
+        @ConfigEntry(description = "Maximum blocks placed per tick for each meteor under construction", min = 16.0, max = 2048.0)
+        var blocksPerTick = 256
+
+        @ConfigEntry(description = "Maximum ticks a meteor ship can fly or remain caught before it is removed", min = 20.0, max = 1728000.0)
+        var meteorLifetimeTicks = 6000
+
+        @ConfigEntry(description = "Minimum impact speed in meters per second for a meteor to crash into terrain", min = 0.0, max = 200.0)
+        var crashSpeedThreshold = 14.0
+
+        @ConfigEntry(description = "Carve a shallow crater and scatter Nyx around its rim when a meteor crashes")
+        var enableCraters = true
+
+        @ConfigEntry(description = "Crater radius as a multiple of the meteor radius", min = 0.1, max = 5.0)
+        var craterRadiusMultiplier = 1.6
+
+        @ConfigEntry(description = "Maximum number of surface blocks carved vertically in each crater column", min = 1.0, max = 5.0)
+        var craterMaxDepth = 3
+    }
+
     class PhysicsBearing {
         @ConfigEntry(description = "Force multiplier when no rpm is given")
         var unlockedModeRotationResistanceMultiplier = 1.0
@@ -494,8 +553,8 @@ object ClockworkConfig {
         @ConfigEntry(min = 0.0, description = "Wanderlite blocks exert enough force to lift their own weight, times this multiplier.")
         var wanderOreForceMultiplier = 2.0
 
-        @ConfigEntry(description = "The density multiplier of wanderlite ore in meteors", min = 0.0, max = 1.0)
-        val meteorDensity = 0.0125
+        @ConfigEntry(description = "Fraction of meteor blocks made of wanderlite ore, placed in core pockets and capped at 18 percent", min = 0.0, max = 1.0)
+        var meteorDensity = 0.0125
     }
 
     class Wheel {

@@ -37,7 +37,9 @@ import org.valkyrienskies.clockwork.content.curiosities.altmeter.UpdateAltMeterP
 import org.valkyrienskies.clockwork.content.curiosities.aeronaut.AeronautGogglesTogglePacket
 import org.valkyrienskies.clockwork.content.curiosities.aeronaut.AeronautShipRequestPacket
 import org.valkyrienskies.clockwork.content.curiosities.aeronaut.AeronautShipReadoutPacket
+import org.valkyrienskies.clockwork.content.curiosities.meteor.MeteorImpactPacket
 import org.valkyrienskies.clockwork.content.curiosities.meteor.MeteorShipSyncPacket
+import org.valkyrienskies.clockwork.content.curiosities.meteor.MeteorShowerStatePacket
 import org.valkyrienskies.clockwork.content.contraptions.phys.infuser.PhysicsInfuserSyncPacket
 import org.valkyrienskies.clockwork.content.contraptions.phys.slicker.SlickerAttachmentSyncPacket
 import org.valkyrienskies.clockwork.content.curiosities.tools.gravitron.GravitronDisassemblyPacket
@@ -152,7 +154,9 @@ enum class ClockworkPackets(
     GATEMAKYR_CHUNKS(GatemakyrChunkWatchPacket::class.java, ::GatemakyrChunkWatchPacket),
     HANDBRAKE_EFFECT(HandbrakeEffectPacket::class.java, ::HandbrakeEffectPacket),
     RESIZE_TIRE(ResizeTirePacket::class.java, ::ResizeTirePacket),
-    ADJUST_STRUT(StrutAdjustPacket::class.java, ::StrutAdjustPacket);
+    ADJUST_STRUT(StrutAdjustPacket::class.java, ::StrutAdjustPacket),
+    METEOR_IMPACT(MeteorImpactPacket::class.java, ::MeteorImpactPacket),
+    METEOR_SHOWER_STATE(MeteorShowerStatePacket::class.java, ::MeteorShowerStatePacket);
 
     init {
         packetChannel.registerPacket(type as Class<CWPacket>, factory as Function<FriendlyByteBuf, CWPacket>)
