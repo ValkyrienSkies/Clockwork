@@ -121,8 +121,6 @@ import org.valkyrienskies.clockwork.content.physicalities.extendon.ExtendonBlock
 import org.valkyrienskies.clockwork.content.physicalities.extendon.ExtendonRenderer
 import org.valkyrienskies.clockwork.content.physicalities.gas_thruster.GasThrusterBlockEntity
 import org.valkyrienskies.clockwork.content.physicalities.gas_thruster.GasThrusterRenderer
-import org.valkyrienskies.clockwork.content.physicalities.goo.GooBlockEntity
-import org.valkyrienskies.clockwork.content.physicalities.goo.GooBlockEntityRenderer
 import org.valkyrienskies.clockwork.content.physicalities.gyro.GyroBlockEntity
 import org.valkyrienskies.clockwork.content.physicalities.gyro.GyroBlockEntityRenderer
 import org.valkyrienskies.clockwork.content.physicalities.reactionwheel.ReactionWheelBlockEntity
@@ -869,24 +867,6 @@ object ClockworkBlockEntities {
         }
 
         .validBlocks(ClockworkBlocks.HEAT_EXCHANGER)
-        .register()
-
-    @JvmField
-    val GOO_BLOCK = ClockworkMod.REGISTRATE.blockEntity("goo_block") { type: BlockEntityType<*>, pos: BlockPos, state: BlockState ->
-        GooBlockEntity(
-            type,
-            pos,
-            state
-        )
-    }
-        .renderer {
-            NonNullFunction { context: BlockEntityRendererProvider.Context? ->
-                GooBlockEntityRenderer(
-                    context!!
-                )
-            }
-        }
-        .validBlocks(ClockworkBlocks.GOO_BLOCK)
         .register()
 
     @JvmField

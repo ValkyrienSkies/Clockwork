@@ -1096,7 +1096,7 @@ object ClockworkBlocks {
             properties!!
         )
     }
-        .initialProperties { Blocks.HONEY_BLOCK }
+        .initialProperties { Blocks.SLIME_BLOCK }
         .addLayer { Supplier { RenderType.translucent() } }
         .item()
         .tab(ClockworkMod.PHYSICAL_CREATIVE_TABINFO)
