@@ -1,20 +1,35 @@
 package org.valkyrienskies.clockwork.content.kinetics.plotting
 
+import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
-import net.minecraft.resources.ResourceLocation
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.Tag
+import net.minecraft.resources.ResourceLocation
+import net.minecraft.world.level.block.Rotation
+import net.minecraft.world.phys.Vec3
+import org.valkyrienskies.clockwork.content.curiosities.tools.wanderwand.WandAnchor
+import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorFace
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorFunction
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorOperation
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorOperationRuntime
 import org.valkyrienskies.clockwork.content.kinetics.combobulator.CombobulatorScheduler
+import org.valkyrienskies.clockwork.content.kinetics.combobulator.ThinkableItem
 import kotlin.math.roundToInt
 
-enum class PlottingKind { FUNCTION, CONSTANT, INPUT, OUTPUT }
+enum class PlottingKind { FUNCTION, CONSTANT, INPUT, OUTPUT, RELAY }
 enum class PlottingConnection { THINKABLE, LINK, ADJACENT }
 
-data class PlottingInput(val source: Int? = null, val constant: Double = 0.0, val connection: PlottingConnection = PlottingConnection.THINKABLE)
+internal fun PlottingConnection.transmit(value: Double): Double =
+    if (this != PlottingConnection.LINK) value
+    else if (value.isFinite()) value.coerceIn(0.0, 15.0).roundToInt().toDouble() else 0.0
+
+data class PlottingInput(
+    val source: Int? = null,
+    val constant: Double = 0.0,
+    val connection: PlottingConnection = PlottingConnection.THINKABLE,
+    val face: CombobulatorFace? = null,
+)
 
 data class PlottingNode(
     val id: Int,
@@ -29,25 +44,96 @@ data class PlottingNode(
     val rotation: Int = 0,
     val deviceSide: Direction = Direction.NORTH,
     val reading: String = "",
+    val layer: Int = 0,
+    val outputFace: CombobulatorFace = CombobulatorFace.FRONT,
 ) {
     val inputCount get() = when (kind) {
         PlottingKind.FUNCTION -> operation.function.inputs
-        PlottingKind.OUTPUT -> 1
+        PlottingKind.OUTPUT, PlottingKind.RELAY -> 1
         else -> 0
     }
     val hasOutput get() = kind != PlottingKind.OUTPUT
+    val worldPos get() = BlockPos(x, layer, y)
+    val blockRotation get() = when (rotation.mod(4)) {
+        0 -> Rotation.NONE
+        1 -> Rotation.CLOCKWISE_90
+        2 -> Rotation.CLOCKWISE_180
+        else -> Rotation.COUNTERCLOCKWISE_90
+    }
+    val facing get() = blockRotation.rotate(Direction.EAST)
+    private val ports get() = (if (hasOutput) -1 else 0) until inputCount
 
-    fun direction(port: Int): Pair<Int, Int> {
-        var direction = when (port) { -1 -> 1 to 0; 0 -> -1 to 0; 1 -> 0 to -1; else -> 0 to 1 }
-        repeat(rotation) { direction = -direction.second to direction.first }
-        return direction
+    fun input(port: Int) = inputs.getOrElse(port) { PlottingInput() }
+
+    fun face(port: Int): CombobulatorFace = when (port) {
+        -1 -> outputFace
+        0 -> input(0).face ?: CombobulatorFace.BACK
+        1 -> input(1).face ?: CombobulatorFace.LEFT
+        2 -> input(2).face ?: CombobulatorFace.RIGHT
+        else -> throw IllegalArgumentException("Invalid port $port")
+    }
+
+    fun availableFaces(port: Int) = CombobulatorFace.entries.filter { candidate ->
+        ports.none { it != port && face(it) == candidate }
+    }
+
+    fun withPortFace(port: Int, face: CombobulatorFace): PlottingNode {
+        require(port in ports) { "Inactive port $port" }
+        val previous = face(port)
+        if (previous == face) return this
+        val other = ports.firstOrNull { it != port && face(it) == face }
+        val swapped = if (other == null) this else setFace(other, previous)
+        return swapped.setFace(port, face)
+    }
+
+    private fun setFace(port: Int, face: CombobulatorFace): PlottingNode {
+        if (port == -1) return copy(outputFace = face)
+        return copy(inputs = List(maxOf(inputs.size, port + 1)) {
+            if (it == port) input(it).copy(face = face) else input(it)
+        })
+    }
+
+    fun worldDirection(port: Int): Direction =
+        if (device.isNotEmpty() && (kind == PlottingKind.INPUT || kind == PlottingKind.OUTPUT))
+            blockRotation.rotate(deviceSide)
+        else face(port).direction(facing)
+
+    fun direction3D(port: Int) = BlockPos.ZERO.relative(worldDirection(port))
+    fun direction(port: Int) = worldDirection(port).let { it.stepX to it.stepZ }
+
+    fun faceCenter(side: Direction): Vec3 = Vec3.atCenterOf(worldPos).relative(side, 0.5)
+
+    fun cableOutputDirection(sink: PlottingNode, sinkPort: Int): Direction {
+        val preferred = worldDirection(-1)
+        if (kind != PlottingKind.RELAY) return preferred
+        val input = worldDirection(0)
+        val target = sink.faceCenter(sink.worldDirection(sinkPort))
+        return Direction.entries.filter { it != input }.minWith(
+            compareBy<Direction> { faceCenter(it).distanceToSqr(target) }.thenBy { it != preferred })
     }
 
     fun touches(source: PlottingNode, port: Int): Boolean {
-        val delta = x - source.x to y - source.y
-        val input = direction(port)
-        return delta == source.direction(-1) && delta == (-input.first to -input.second)
+        if (port !in 0 until inputCount || !source.hasOutput) return false
+        val towardSource = worldDirection(port)
+        if (worldPos.relative(towardSource) != source.worldPos) return false
+        return if (source.kind == PlottingKind.RELAY) source.worldDirection(0) != towardSource.opposite
+            else source.worldDirection(-1) == towardSource.opposite
     }
+
+    internal fun canConnect(source: PlottingNode, port: Int): Boolean = source.hasOutput && when (input(port).connection) {
+        PlottingConnection.LINK -> kind != PlottingKind.RELAY && source.kind != PlottingKind.RELAY
+        PlottingConnection.ADJACENT -> touches(source, port)
+        PlottingConnection.THINKABLE -> source.kind == PlottingKind.CONSTANT || cableInRange(source, this, port)
+    }
+}
+
+fun cableDistance(source: PlottingNode, sink: PlottingNode, sinkPort: Int): Double =
+    source.faceCenter(source.cableOutputDirection(sink, sinkPort)).distanceTo(sink.faceCenter(sink.worldDirection(sinkPort)))
+
+fun cableInRange(source: PlottingNode, sink: PlottingNode, sinkPort: Int): Boolean {
+    val start = WandAnchor(source.worldPos, source.cableOutputDirection(sink, sinkPort)).local()
+    val end = WandAnchor(sink.worldPos, sink.worldDirection(sinkPort)).local()
+    return start.distanceToSqr(end) <= ThinkableItem.MAX_RANGE * ThinkableItem.MAX_RANGE
 }
 
 data class PlottingPlan(val name: String = "Untitled", val nodes: List<PlottingNode> = emptyList()) {
@@ -58,6 +144,7 @@ data class PlottingPlan(val name: String = "Untitled", val nodes: List<PlottingN
                 putInt("Id", node.id)
                 putInt("X", node.x)
                 putInt("Y", node.y)
+                putInt("Layer", node.layer)
                 putString("Kind", node.kind.name)
                 putString("Name", node.name)
                 put("Operation", node.operation.write())
@@ -66,11 +153,13 @@ data class PlottingPlan(val name: String = "Untitled", val nodes: List<PlottingN
                 putString("DeviceSide", node.deviceSide.serializedName)
                 putString("Reading", node.reading)
                 putInt("Rotation", node.rotation)
+                putString("OutputFace", node.outputFace.name)
                 put("Inputs", ListTag().apply {
                     node.inputs.forEach { input -> add(CompoundTag().apply {
                         input.source?.let { putInt("Source", it) }
                         putDouble("Constant", input.constant)
                         putString("Connection", input.connection.name)
+                        input.face?.let { putString("Face", it.name) }
                     }) }
                 })
             }) }
@@ -81,16 +170,19 @@ data class PlottingPlan(val name: String = "Untitled", val nodes: List<PlottingN
         const val MAX_PLANS = 8
         const val MAX_NODES = 128
         const val GRID_LIMIT = 64
+        const val LAYER_LIMIT = 16
 
         fun read(tag: CompoundTag): PlottingPlan {
             val ids = mutableSetOf<Int>()
-            val cells = mutableSetOf<Pair<Int, Int>>()
+            val cells = mutableSetOf<BlockPos>()
             val nodes = tag.getList("Nodes", Tag.TAG_COMPOUND.toInt()).take(MAX_NODES).mapNotNull { entry ->
                 val n = entry as CompoundTag
                 val id = n.getInt("Id")
                 val x = n.getInt("X").coerceIn(-GRID_LIMIT, GRID_LIMIT)
                 val y = n.getInt("Y").coerceIn(-GRID_LIMIT, GRID_LIMIT)
-                if (id !in 1..MAX_NODES || !ids.add(id) || !cells.add(x to y)) return@mapNotNull null
+                val layer = n.getInt("Layer").coerceIn(-LAYER_LIMIT, LAYER_LIMIT)
+                if (id !in 1..MAX_NODES || id in ids || !cells.add(BlockPos(x, layer, y))) return@mapNotNull null
+                ids.add(id)
                 val bindings = n.getList("Inputs", Tag.TAG_COMPOUND.toInt())
                 PlottingNode(id, x, y,
                     PlottingKind.entries.firstOrNull { it.name == n.getString("Kind") } ?: PlottingKind.FUNCTION,
@@ -100,11 +192,13 @@ data class PlottingPlan(val name: String = "Untitled", val nodes: List<PlottingN
                         PlottingInput(input.getInt("Source").takeIf { input.contains("Source") && it in 1..MAX_NODES },
                             input.getDouble("Constant").takeIf { it.isFinite() } ?: 0.0,
                             PlottingConnection.entries.firstOrNull { it.name == input.getString("Connection") }
-                                ?: if (input.getBoolean("Redstone")) PlottingConnection.LINK else PlottingConnection.THINKABLE)
+                                ?: if (input.getBoolean("Redstone")) PlottingConnection.LINK else PlottingConnection.THINKABLE,
+                            readFace(input.getString("Face")))
                     }, n.getDouble("Value").takeIf { it.isFinite() } ?: 0.0,
                     readDevice(n.getString("Device")), n.getInt("Rotation").mod(4),
                     Direction.byName(n.getString("DeviceSide")) ?: Direction.NORTH,
-                    n.getString("Reading").take(128))
+                    n.getString("Reading").take(128), layer,
+                    readFace(n.getString("OutputFace")) ?: CombobulatorFace.FRONT).let(::uniqueFaces)
             }
             return PlottingPlan(tag.getString("Name").take(40), nodes)
         }
@@ -121,11 +215,22 @@ data class PlottingPlan(val name: String = "Untitled", val nodes: List<PlottingN
             PlottingNode(5, 6, 1, PlottingKind.OUTPUT, "Ready", inputs = listOf(PlottingInput(4), PlottingInput(), PlottingInput()))
         ))
 
+        private fun readFace(name: String) = CombobulatorFace.entries.firstOrNull { it.name == name }
+
+        private fun uniqueFaces(node: PlottingNode): PlottingNode {
+            if (node.kind != PlottingKind.FUNCTION) return node
+            val used = mutableSetOf(node.outputFace)
+            return node.copy(inputs = node.inputs.mapIndexed { port, input ->
+                if (port >= node.inputCount || used.add(node.face(port))) input
+                else input.copy(face = CombobulatorFace.entries.first(used::add))
+            })
+        }
+
         private fun readDevice(id: String) = id.takeIf { it.length <= 256 && ResourceLocation.tryParse(it) != null } ?: ""
     }
 }
 
-internal class PlottingSimulation {
+class PlottingSimulation {
     private val runtimes = mutableMapOf<Int, CombobulatorOperationRuntime>()
     private val testInputs = mutableMapOf<Int, Double>()
     var values: Map<Int, Double> = emptyMap()
@@ -148,47 +253,44 @@ internal class PlottingSimulation {
     }
 
     fun tick(plan: PlottingPlan) {
-        val previous = values.toMutableMap()
-        plan.nodes.filter { it.kind == PlottingKind.CONSTANT || it.kind == PlottingKind.INPUT }
-            .forEach { previous[it.id] = inputValue(it) }
-        val sources = plan.nodes.filter { it.hasOutput }.map { it.id }.toSet()
+        val previous = values
         val nodes = plan.nodes.associateBy { it.id }
+        val relayInputs = mutableMapOf<Int, PlottingInput>()
+        val disconnected = PlottingInput(constant = Double.NaN)
 
-        fun connectedSource(node: PlottingNode, index: Int): PlottingNode? {
-            val binding = node.inputs[index]
-            val sourceId = binding.source ?: return null
-            if (sourceId !in sources) return null
-            val source = nodes[sourceId] ?: return null
-            if (binding.connection == PlottingConnection.ADJACENT && !node.touches(source, index)) return null
-            return source
+        fun resolveInput(sink: PlottingNode, port: Int): PlottingInput {
+            val binding = sink.input(port)
+            val id = binding.source ?: return binding
+            val source = nodes[id]
+            if (source == null || !sink.canConnect(source, port)) {
+                return if (binding.connection == PlottingConnection.LINK && sink.kind != PlottingKind.RELAY)
+                    PlottingInput(constant = 0.0) else disconnected
+            }
+            if (source.kind != PlottingKind.RELAY) return binding
+            // A second visit before the relay's input resolves closes a cycle.
+            relayInputs.putIfAbsent(id, disconnected)?.let { return it }
+            return resolveInput(source, 0).also { relayInputs[id] = it }
         }
 
+        val ports = plan.nodes.associate { node -> node.id to List(node.inputCount) { resolveInput(node, it) } }
         val batches = CombobulatorScheduler.schedule(
-            nodes = plan.nodes,
-            dependencies = { node ->
-                (0 until node.inputCount).mapNotNull { index -> connectedSource(node, index) }
-            },
-            isSequential = { node ->
-                node.kind == PlottingKind.FUNCTION && node.operation.function.sequential
-            },
+            nodes = plan.nodes.filter { it.kind != PlottingKind.RELAY },
+            dependencies = { node -> ports.getValue(node.id).mapNotNull { nodes[it.source] } },
+            isSequential = { node -> node.kind == PlottingKind.FUNCTION && node.operation.function.sequential },
         )
 
-        val current = previous.toMutableMap()
+        val current = mutableMapOf<Int, Double>()
+        fun sample(binding: PlottingInput, preTickReads: Set<PlottingNode>): Double {
+            val id = binding.source ?: return binding.constant
+            val source = nodes.getValue(id)
+            val value = if (source in preTickReads) preTickValue(source, previous) else current[id] ?: Double.NaN
+            return binding.connection.transmit(value)
+        }
+
         for (batch in batches) {
             val sampled = batch.nodes.map { node ->
-                val inputs = DoubleArray(3) { index ->
-                    val binding = node.inputs[index]
-                    val value = if (binding.source == null) {
-                        binding.constant
-                    } else {
-                        val source = connectedSource(node, index)
-                        if (source == null) Double.NaN
-                        else if (source in batch.preTickReads) preTickValue(source, previous)
-                        else current[source.id] ?: Double.NaN
-                    }
-                    if (binding.connection != PlottingConnection.LINK || binding.source == null) value
-                    else if (!value.isFinite()) 0.0 else value.coerceIn(0.0, 15.0).roundToInt().toDouble()
-                }
+                val inputs = DoubleArray(3)
+                ports.getValue(node.id).forEachIndexed { index, binding -> inputs[index] = sample(binding, batch.preTickReads) }
                 node to inputs
             }
             for ((node, inputs) in sampled) {
@@ -196,11 +298,14 @@ internal class PlottingSimulation {
                     PlottingKind.FUNCTION -> runtimes.getOrPut(node.id) { CombobulatorOperationRuntime() }
                         .apply { tick(node.operation, inputs) }.output
                     PlottingKind.CONSTANT, PlottingKind.INPUT -> inputValue(node)
-                    PlottingKind.OUTPUT -> inputs[0]
+                    PlottingKind.OUTPUT, PlottingKind.RELAY -> inputs[0]
                 }
             }
         }
-        values = plan.nodes.associate { it.id to (current[it.id] ?: Double.NaN) }
+        for (node in plan.nodes) {
+            if (node.kind == PlottingKind.RELAY) current[node.id] = sample(ports.getValue(node.id).single(), emptySet())
+        }
+        values = current
         ticks++
     }
 

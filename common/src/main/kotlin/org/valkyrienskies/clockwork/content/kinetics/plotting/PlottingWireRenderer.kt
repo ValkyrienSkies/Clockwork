@@ -17,7 +17,7 @@ import kotlin.math.max
 
 internal class PlottingWireRenderer {
     private data class Quad(val x: DoubleArray, val y: DoubleArray, val color: Int)
-    private data class Cable(val from: Pair<Double, Double>, val curve: Curve, val brightness: DoubleArray)
+    private data class Cable(val from: Pair<Double, Double>, val curve: Curve, val brightness: DoubleArray, val color: Int)
 
     internal class Curve(val dx: Double, val dy: Double, val start: Pair<Int, Int>, val end: Pair<Int, Int>, val zoom: Double) {
         private val distance = hypot(dx, dy)
@@ -64,7 +64,8 @@ internal class PlottingWireRenderer {
 
     fun add(from: Pair<Double, Double>, to: Pair<Double, Double>,
             startDirection: Pair<Int, Int>, endDirection: Pair<Int, Int>, type: PlottingConnection,
-            time: Double, seed: Int, zoom: Double, left: Int, top: Int, right: Int, bottom: Int, valid: Boolean = true) {
+            time: Double, seed: Int, zoom: Double, left: Int, top: Int, right: Int, bottom: Int,
+            valid: Boolean = true, alpha: Int = 255) {
         val dx = to.first - from.first
         val dy = to.second - from.second
         val distance = hypot(dx, dy)
@@ -83,32 +84,32 @@ internal class PlottingWireRenderer {
             val ny = (end.first - from.first) / length * max(.5, 2.5 * zoom)
             quads.add(Quad(doubleArrayOf(from.first - nx, from.first + nx, end.first + nx, end.first - nx),
                 doubleArrayOf(from.second - ny, from.second + ny, end.second + ny, end.second - ny),
-                if (valid) 0xffb59a64.toInt() else 0xffc36655.toInt()))
+                (alpha shl 24) or (if (valid) 0xb59a64 else WARNING_RED)))
             return
         }
         if (type == PlottingConnection.LINK) {
             val steps = max(1, (distance / max(4.0, 8 * zoom)).toInt())
+            val color = (alpha shl 24) or (if (valid) 0x9dcfdf else WARNING_RED)
             repeat(steps) { i ->
                 val t = (i + 0.5) / steps
                 val x = (from.first + dx * t).toInt().toDouble()
                 val y = (from.second + dy * t).toInt().toDouble()
                 if (x + 2 >= left && x <= right && y + 2 >= top && y <= bottom)
-                    quads.add(Quad(doubleArrayOf(x, x, x + 2, x + 2), doubleArrayOf(y, y + 2, y + 2, y), 0x809dabbb.toInt()))
+                    quads.add(Quad(doubleArrayOf(x, x, x + 2, x + 2), doubleArrayOf(y, y + 2, y + 2, y), color))
             }
             return
         }
         val curve = curves[seed]?.takeIf { it.matches(dx, dy, startDirection, endDirection, zoom) }
             ?: Curve(dx, dy, startDirection, endDirection, zoom).also { curves[seed] = it }
         used.add(seed)
-        val age = (time + seed.mod(40)).mod(72.0)
-        val pulse = ThinkablePulse(0, 0, 30).progress(age.toLong(), (age % 1).toFloat())
+        val pulse = pulse(time, seed)
         val brightness = DoubleArray(curve.x.size) { i ->
             val falloff = if (time < 0 || pulse !in 0.0..1.0) 0.0 else
                 (1 - abs(curve.lengths[i] - pulse * curve.lengths.last()) / (64 * zoom * .9)).coerceIn(0.0, 1.0)
             val smooth = falloff * falloff * (3 - 2 * falloff)
             smooth * smooth
         }
-        cables.add(Cable(from, curve, brightness))
+        cables.add(Cable(from, curve, brightness, (alpha shl 24) or (if (valid) 0xffffff else WARNING_RED)))
     }
 
     fun draw(g: GuiGraphics, zoom: Double) {
@@ -145,7 +146,8 @@ internal class PlottingWireRenderer {
                             (cable.from.first + curve.x[i] + curve.normalX[i] * side * radius).toFloat(),
                             (cable.from.second + curve.y[i] + curve.normalY[i] * side * radius).toFloat(), 0f)
                             .uv(if (side < 0) 0f else 1f, (curve.lengths[i] / repeatLength).toFloat())
-                            .color(255, 255, 255, if (glowing) (cable.brightness[i] * 255).toInt() else 255).endVertex()
+                            .color(cable.color shr 16 and 255, cable.color shr 8 and 255, cable.color and 255,
+                                if (glowing) (cable.brightness[i] * (cable.color ushr 24)).toInt() else cable.color ushr 24).endVertex()
                     }
                     for (i in 0 until curve.x.lastIndex) {
                         if (glowing && cable.brightness[i] == 0.0 && cable.brightness[i + 1] == 0.0) continue
@@ -166,7 +168,14 @@ internal class PlottingWireRenderer {
     }
 
     companion object {
-        private val SIDE = ClockworkMod.asResource("textures/entity/thinkable_side.png")
+        val SIDE = ClockworkMod.asResource("textures/entity/thinkable_side.png")
+        const val WARNING_RED = 0xe05555
+
+        fun pulse(time: Double, seed: Int): Double {
+            if (time < 0) return -1.0
+            val age = (time + seed.mod(40)).mod(72.0)
+            return ThinkablePulse(0, 0, 30).progress(age.toLong(), (age % 1).toFloat())
+        }
 
         fun socket(g: GuiGraphics, point: Pair<Double, Double>, zoom: Double) {
             val x = point.first.toInt()

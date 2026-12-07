@@ -17,7 +17,8 @@ import java.util.Locale
 import java.util.UUID
 
 internal data class PlottingDocument(val plan: PlottingPlan, val file: Path? = null,
-                                     val fingerprint: String? = null, val saved: CompoundTag? = null) {
+                                     val fingerprint: String? = null, val saved: CompoundTag? = null,
+                                     val version: Int = PlottingPlanFiles.VERSION) {
     val dirty get() = saved == null || saved != plan.write()
 }
 
@@ -37,24 +38,25 @@ internal class PlottingPlanFiles(directory: Path) {
             try {
                 val bytes = read(path)
                 val root = JsonParser.parseString(bytes.toString(Charsets.UTF_8)).asJsonObject
-                require(root.get("version")?.asInt == 1) { "Unsupported plan version" }
+                val version = root.get("version")?.asInt ?: 0
+                require(version in 1..VERSION) { "Unsupported plan version" }
                 val tag = JsonOps.INSTANCE.convertTo(NbtOps.INSTANCE, root.getAsJsonObject("plan")) as CompoundTag
                 val plan = PlottingPlan.read(tag)
                 require(plan.nodes.size == tag.getList("Nodes", 10).size) { "Invalid or oversized circuit" }
-                documents.add(PlottingDocument(plan, path, hash(bytes), plan.write()))
+                documents.add(PlottingDocument(plan, path, hash(bytes), plan.write(), version))
             } catch (e: Exception) { errors.add("${path.fileName}: ${e.message ?: e.javaClass.simpleName}") }
         }
         return Library(documents, errors)
     }
 
     fun save(document: PlottingDocument): PlottingDocument {
-        if (document.file != null && !document.dirty) return document
+        if (document.file != null && document.version == VERSION && !document.dirty) return document
         Files.createDirectories(directory)
         val target = document.file?.let(::checked) ?: directory.resolve(fileName(document.plan.name))
         if (document.file != null) checkUnchanged(document)
         else require(!Files.exists(target, NOFOLLOW_LINKS)) { "Plan file already exists" }
         val root = JsonObject().apply {
-            addProperty("version", 1)
+            addProperty("version", VERSION)
             add("plan", NbtOps.INSTANCE.convertTo(JsonOps.INSTANCE, document.plan.write()))
         }
         val bytes = (GSON.toJson(root) + "\n").toByteArray(Charsets.UTF_8)
@@ -98,6 +100,7 @@ internal class PlottingPlanFiles(directory: Path) {
     }
 
     companion object {
+        const val VERSION = 2
         const val MAX_DOCUMENTS = 128
         private const val MAX_BYTES = 1_000_000
         private val GSON = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
