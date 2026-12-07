@@ -2,12 +2,18 @@ package org.valkyrienskies.clockwork.content.curiosities.meteor
 
 import net.minecraft.Util
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.TicketType
+import net.minecraft.tags.BlockTags
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.BushBlock
+import net.minecraft.world.level.block.LeavesBlock
+import net.minecraft.world.level.block.SnowLayerBlock
+import net.minecraft.world.level.block.VineBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.level.levelgen.Heightmap
@@ -377,22 +383,19 @@ object MeteorStorm {
         val craterRadius = (radius * config.craterRadiusMultiplier).coerceIn(3.5, 13.0)
         val freshImpact = impact?.takeUnless { attachment.touchedGround }
         attachment.touchedGround = true
-        if (freshImpact != null) {
-            if (config.enableCraters) carveCrater(level, center, craterRadius)
-            damageNearby(level, center, craterRadius * 1.4)
-            ClockworkSounds.METEOR_IMPACT.play(level, null, center.x, center.y, center.z, 4f, 0.85f + level.random.nextFloat() * 0.2f)
-            ClockworkPackets.sendToNear(level, BlockPos.containing(center), SYNC_RANGE,
-                MeteorImpactPacket(center.x, center.y, center.z, radius.toFloat(), freshImpact.speed.toFloat()))
-        }
-        val landed = try {
+        try {
+            if (freshImpact != null) {
+                if (config.enableCraters) carveCrater(level, center, craterRadius)
+                damageNearby(level, center, craterRadius * 1.4)
+                ClockworkSounds.METEOR_IMPACT.play(level, null, center.x, center.y, center.z, 4f, 0.85f + level.random.nextFloat() * 0.2f)
+                ClockworkPackets.sendToNear(level, BlockPos.containing(center), SYNC_RANGE,
+                    MeteorImpactPacket(center.x, center.y, center.z, radius.toFloat(), freshImpact.speed.toFloat()))
+            }
             disassembleMeteor(level, ship, center)
         } catch (e: Exception) {
             ClockworkMod.LOGGER.error("Failed to settle meteor ship {} at {}", ship.id, center, e)
-            false
-        }
-        if (!landed) {
-            ship.removeAttachment(MeteorShipAttachment::class.java)
-            ClockworkMod.LOGGER.debug("Meteor {} could not settle into terrain at {}", ship.id, center)
+        } finally {
+            deleteMeteor(level, ship)
         }
         if (freshImpact != null && config.enableCraters) scatterImpactBlocks(level, center, craterRadius)
     }
@@ -401,33 +404,49 @@ object MeteorStorm {
         state.getDestroySpeed(level, pos) < 0f || state.block.explosionResistance >= 600f ||
             state.hasBlockEntity() || level.getBlockEntity(pos) != null
 
+    private fun inWorld(level: ServerLevel, pos: BlockPos): Boolean =
+        !level.isOutsideBuildHeight(pos) && level.worldBorder.isWithinBounds(pos)
+
     private fun surfaceNear(level: ServerLevel, x: Int, z: Int, nearY: Int, pos: BlockPos.MutableBlockPos,
-                            useHeightmapFallback: Boolean = false): Int? {
-        if (!level.hasChunk(x shr 4, z shr 4) || !level.worldBorder.isWithinBounds(x + 0.5, z + 0.5)) return null
+                            useHeightmapFallback: Boolean = false, ignoreLogs: Boolean = false): Int? {
+        if (!level.worldBorder.isWithinBounds(pos.set(x, nearY, z))) return null
+        val chunk = level.getChunk(x shr 4, z shr 4)
+        val top = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x and 15, z and 15)
+        fun isGround(y: Int): Boolean {
+            val state = chunk.getBlockState(pos.set(x, y, z))
+            return state.blocksMotion() && !state.`is`(BlockTags.LEAVES) && state.block !is SnowLayerBlock &&
+                !(ignoreLogs && state.`is`(BlockTags.LOGS))
+        }
         val low = maxOf(nearY - 10, level.minBuildHeight)
-        val top = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1
-        val fallback = top.takeIf { useHeightmapFallback && it >= level.minBuildHeight }
         val high = minOf(top, nearY + 5, level.maxBuildHeight - 1)
-        if (high < low) return fallback
-        var aboveSolid = level.getBlockState(pos.set(x, high + 1, z)).blocksMotion()
         var nearest: Int? = null
+        var aboveSolid = isGround(high + 1)
         for (y in high downTo low) {
-            val solid = level.getBlockState(pos.set(x, y, z)).blocksMotion()
+            val solid = isGround(y)
             if (solid && !aboveSolid && (nearest == null || abs(y - nearY) < abs(nearest - nearY))) {
                 nearest = y
                 if (y <= nearY) break
             }
             aboveSolid = solid
         }
-        return nearest ?: fallback
+        if (nearest != null || !useHeightmapFallback) return nearest
+        return (top downTo level.minBuildHeight).firstOrNull(::isGround)
     }
 
+    private data class CraterColumn(val surface: BlockPos, val depth: Int, val falloff: Double)
+
     private fun carveCrater(level: ServerLevel, center: Vec3, radius: Double) {
-        val nearY = floor(center.y - 0.01).toInt()
+        val pos = BlockPos.MutableBlockPos()
+        val impactY = floor(center.y - 0.01).toInt()
+        val centerX = floor(center.x).toInt()
+        val centerZ = floor(center.z).toInt()
+        val treeY = surfaceNear(level, centerX, centerZ, impactY, pos, useHeightmapFallback = true, ignoreLogs = true)
+            ?.takeIf { it in impactY - 26..impactY + 5 } ?: impactY
         val maxDepth = config.craterMaxDepth.coerceIn(1, 5)
         val noise = PerlinNoise.create(SingleThreadedRandomSource(level.random.nextLong()), -1, 1.0, 0.7)
-        val pos = BlockPos.MutableBlockPos()
-        val flags = Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE
+        val columns = ArrayList<CraterColumn>()
+        val logSeeds = mutableSetOf<BlockPos>()
+        val foliage = mutableSetOf<BlockPos>()
         for (x in floor(center.x - radius).toInt()..ceil(center.x + radius).toInt()) {
             for (z in floor(center.z - radius).toInt()..ceil(center.z + radius).toInt()) {
                 val dx = x + 0.5 - center.x
@@ -436,28 +455,121 @@ object MeteorStorm {
                 val falloff = 1.0 - (dx * dx + dz * dz) / (rim * rim)
                 if (falloff <= 0.0) continue
                 val depth = ceil(maxDepth * falloff).toInt().coerceIn(0, maxDepth)
-                val surface = surfaceNear(level, x, z, nearY, pos) ?: continue
-                var y = surface
-                while (y > surface - depth && y >= level.minBuildHeight) {
-                    pos.set(x, y, z)
-                    val state = level.getBlockState(pos)
-                    if (state.isAir || isProtected(level, pos, state)) break
-                    if (!level.setBlock(pos.immutable(), Blocks.AIR.defaultBlockState(), flags)) break
-                    y--
+                val surface = surfaceNear(level, x, z, impactY, pos)
+                    ?: surfaceNear(level, x, z, treeY, pos, ignoreLogs = true) ?: continue
+                columns.add(CraterColumn(BlockPos(x, surface, z), depth, falloff))
+                for (y in maxOf(surface - depth + 1, level.minBuildHeight)..minOf(surface + 18, level.maxBuildHeight - 1)) {
+                    val state = level.getBlockState(pos.set(x, y, z))
+                    if (state.`is`(BlockTags.LOGS)) logSeeds.add(pos.immutable())
+                    else if (y > surface && isImpactFoliage(state)) foliage.add(pos.immutable())
                 }
-                if (y < surface && y >= level.minBuildHeight && level.random.nextDouble() < 0.15 + 0.55 * falloff) {
-                    decorateSurface(level, pos.set(x, y, z))
+            }
+        }
+        clearImpactVegetation(level, center, radius, treeY, logSeeds, foliage)
+        val nearY = surfaceNear(level, centerX, centerZ, impactY, pos) ?: treeY
+        for ((originalSurface, depth, falloff) in columns) {
+            val x = originalSurface.x
+            val z = originalSurface.z
+            val surface = surfaceNear(level, x, z, nearY, pos) ?: continue
+            if (surface != originalSurface.y) {
+                for (y in surface + 1..minOf(surface + 18, level.maxBuildHeight - 1)) {
+                    clearFoliage(level, pos.set(x, y, z))
                 }
+            }
+            var y = surface
+            while (y > surface - depth && y >= level.minBuildHeight) {
+                pos.set(x, y, z)
+                val state = level.getBlockState(pos)
+                if (state.isAir || isProtected(level, pos, state)) break
+                if (!level.setBlock(pos.immutable(), Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)) break
+                y--
+            }
+            if (y < surface && y >= level.minBuildHeight && level.random.nextDouble() < 0.15 + 0.55 * falloff) {
+                decorateSurface(level, pos.set(x, y, z))
             }
         }
     }
 
+    private fun isNaturalLeaf(state: BlockState): Boolean = state.`is`(BlockTags.LEAVES) &&
+        (!state.hasProperty(LeavesBlock.PERSISTENT) || !state.getValue(LeavesBlock.PERSISTENT))
+
+    private fun isImpactFoliage(state: BlockState): Boolean {
+        if (state.`is`(BlockTags.LEAVES)) return isNaturalLeaf(state)
+        if (state.block is VineBlock) return true
+        return !state.isAir && state.fluidState.isEmpty && (state.canBeReplaced() || state.`is`(BlockTags.FLOWERS) ||
+            state.`is`(BlockTags.REPLACEABLE_BY_TREES) || state.block is BushBlock ||
+            state.block is SnowLayerBlock)
+    }
+
+    private fun clearFoliage(level: ServerLevel, pos: BlockPos) {
+        val state = level.getBlockState(pos)
+        if (isImpactFoliage(state) && !isProtected(level, pos, state)) {
+            level.setBlock(pos.immutable(), Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)
+        }
+    }
+
+    private fun clearImpactVegetation(level: ServerLevel, center: Vec3, radius: Double, nearY: Int,
+                                      logSeeds: Set<BlockPos>, foliage: MutableSet<BlockPos>) {
+        val checkedLogs = HashSet<BlockPos>()
+        val naturalLogs = mutableSetOf<BlockPos>()
+        val directions = Direction.values()
+        for (seed in logSeeds) {
+            if (seed in checkedLogs) continue
+            val logs = collectTreeBlocks(level, listOf(seed), center, radius + 6, nearY - 4..nearY + 24, 160, logs = true)
+            val alreadyChecked = logs.any(checkedLogs::contains)
+            checkedLogs.addAll(logs)
+            if (alreadyChecked) continue
+            val adjacent = mutableSetOf<BlockPos>()
+            for (log in logs) for (direction in directions) adjacent.add(log.relative(direction))
+            if (adjacent.none { inWorld(level, it) && isNaturalLeaf(level.getBlockState(it)) }) continue
+            naturalLogs.addAll(logs)
+            foliage.addAll(collectTreeBlocks(level, adjacent, center, radius + 7, nearY - 2..nearY + 26, 320, logs = false))
+        }
+        for (pos in foliage) clearFoliage(level, pos)
+        for (pos in naturalLogs) {
+            val state = level.getBlockState(pos)
+            if (state.`is`(BlockTags.LOGS) && !isProtected(level, pos, state)) {
+                level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)
+            }
+        }
+    }
+
+    private fun collectTreeBlocks(level: ServerLevel, seeds: Collection<BlockPos>, center: Vec3, radius: Double,
+                                  heights: IntRange, limit: Int, logs: Boolean): Set<BlockPos> {
+        val found = mutableSetOf<BlockPos>()
+        val queue = ArrayDeque<BlockPos>()
+        fun enqueue(pos: BlockPos) {
+            if (found.size >= limit || pos.y !in heights || pos in found) return
+            val dx = pos.x + 0.5 - center.x
+            val dz = pos.z + 0.5 - center.z
+            if (dx * dx + dz * dz > radius * radius || !inWorld(level, pos)) return
+            val state = level.getBlockState(pos)
+            val matches = if (logs) state.`is`(BlockTags.LOGS) else isNaturalLeaf(state) || state.block is VineBlock
+            if (!matches || isProtected(level, pos, state)) return
+            val block = pos.immutable()
+            found.add(block)
+            queue.addLast(block)
+        }
+        seeds.forEach(::enqueue)
+        val directions = Direction.values()
+        while (queue.isNotEmpty() && found.size < limit) {
+            val block = queue.removeFirst()
+            if (logs) {
+                for (neighbor in BlockPos.betweenClosed(block.offset(-1, -1, -1), block.offset(1, 1, 1))) enqueue(neighbor)
+            } else {
+                for (direction in directions) enqueue(block.relative(direction))
+            }
+        }
+        return found
+    }
+
     private fun decorateSurface(level: ServerLevel, pos: BlockPos) {
         val floor = level.getBlockState(pos)
-        if (!floor.isSolidRender(level, pos) || isProtected(level, pos, floor)) return
+        if (!floor.isSolidRender(level, pos) || floor.`is`(BlockTags.LOGS) || isProtected(level, pos, floor)) return
+        clearFoliage(level, pos.above())
         val state = if (level.random.nextFloat() < 0.22f) ClockworkBlocks.CHARGED_NYX.defaultState
             else ClockworkBlocks.COBBLED_NYX.defaultState
-        level.setBlock(pos.immutable(), state, Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE)
+        level.setBlock(pos.immutable(), state, Block.UPDATE_ALL)
     }
 
     private fun scatterImpactBlocks(level: ServerLevel, center: Vec3, radius: Double) {
@@ -488,23 +600,25 @@ object MeteorStorm {
         }
     }
 
-    private fun disassembleMeteor(level: ServerLevel, ship: LoadedServerShip, center: Vec3): Boolean {
-        val blocks = mutableSetOf<BlockPos>()
+    private fun disassembleMeteor(level: ServerLevel, ship: LoadedServerShip, center: Vec3) {
+        val blocks = mutableMapOf<BlockPos, BlockState>()
         val pos = BlockPos.MutableBlockPos()
         ship.shipAABB?.forEach { x, y, z ->
-            pos.set(x, y, z)
-            if (!level.getBlockState(pos).isAir) blocks.add(pos.immutable())
+            val state = level.getBlockState(pos.set(x, y, z))
+            if (!state.isAir) blocks[pos.immutable()] = state
         }
-        if (blocks.isNotEmpty()) {
-            val (min, max) = ShipAssembler.findMinAndMax(blocks)
-            val destination = landingCenter(level, blocks, min, max, center) ?: return false
-            if (blocks.any { !ShipAssembler.isValidShipBlock(level.getBlockState(it)) }) return false
-            if (!ShipAssembler.moveBlocksFromTo(level, blocks, ship, null, min, max, destination).wasSuccessful) return false
+        if (blocks.isEmpty()) return
+        val (min, max) = ShipAssembler.findMinAndMax(blocks.keys)
+        val offset = landingCorner(level, blocks.keys, min, max, center).subtract(min)
+        for ((source, state) in blocks) {
+            val target = source.offset(offset)
+            if (inWorld(level, target) && !isProtected(level, target, level.getBlockState(target))) {
+                level.setBlock(target, state, Block.UPDATE_ALL)
+            }
         }
-        return ShipAssembler.deleteShip(level, ship, deleteBlocks = false, dropBlocks = false) != 0
     }
 
-    private fun landingCenter(level: ServerLevel, blocks: Set<BlockPos>, min: BlockPos, max: BlockPos, impact: Vec3): Vector3i? {
+    private fun landingCorner(level: ServerLevel, blocks: Set<BlockPos>, min: BlockPos, max: BlockPos, impact: Vec3): BlockPos {
         val width = max.x - min.x + 1
         val height = max.y - min.y + 1
         val depth = max.z - min.z + 1
@@ -522,28 +636,25 @@ object MeteorStorm {
             }
         }
         val minBottom = level.minBuildHeight
-        val maxBottom = level.maxBuildHeight - 2 - (height - 1)
-        if (surfaces.isEmpty() || minBottom > maxBottom) return null
+        val maxBottom = level.maxBuildHeight - height
         surfaces.sort()
-        val floorY = surfaces[(surfaces.size - 1) / 4]
+        val floorY = if (surfaces.isEmpty()) nearY.coerceIn(minBottom, level.maxBuildHeight - 1)
+            else surfaces[(surfaces.size - 1) / 4]
         val embed = if (config.enableCraters) (height / 5).coerceIn(1, 2) else 0
         val targetBase = (floorY - embed).coerceIn(minBottom, maxBottom)
+        var bestBase = targetBase
+        var fewestOverlaps = Int.MAX_VALUE
         for (base in targetBase..minOf(floorY + 1, maxBottom)) {
-            var blocked = false
-            for (block in blocks) {
-                val x = block.x - min.x
-                val y = block.y - min.y
-                val z = block.z - min.z
-                pos.set(cornerX + x, base + y, cornerZ + z)
-                if (!level.worldBorder.isWithinBounds(pos) || !level.hasChunkAt(pos)) return null
-                val state = level.getBlockState(pos)
-                if (!state.isAir && isProtected(level, pos, state)) {
-                    blocked = true
-                    break
-                }
+            val overlaps = blocks.count { block ->
+                pos.setWithOffset(block, cornerX - min.x, base - min.y, cornerZ - min.z)
+                inWorld(level, pos) && isProtected(level, pos, level.getBlockState(pos))
             }
-            if (!blocked) return Vector3i(centerX, base + height / 2, centerZ)
+            if (overlaps < fewestOverlaps) {
+                bestBase = base
+                fewestOverlaps = overlaps
+                if (overlaps == 0) break
+            }
         }
-        return null
+        return BlockPos(cornerX, bestBase, cornerZ)
     }
 }
