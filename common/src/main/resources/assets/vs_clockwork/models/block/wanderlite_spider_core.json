@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "particle": "vs_clockwork:block/wanderlite_spider_core_side",
+    "north": "vs_clockwork:block/wanderlite_spider_core_front",
+    "south": "vs_clockwork:block/wanderlite_spider_core_back",
+    "east": "vs_clockwork:block/wanderlite_spider_core_side",
+    "west": "vs_clockwork:block/wanderlite_spider_core_side",
+    "up": "vs_clockwork:block/wanderlite_spider_core_top",
+    "down": "vs_clockwork:block/wanderlite_spider_core_bottom"
+  }
+}

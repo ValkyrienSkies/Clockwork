@@ -48,6 +48,11 @@
     "friction": 0.3
   },
   {
+    "block": "vs_clockwork:wanderlite_spider_core",
+    "mass": 1000,
+    "friction": 0.6
+  },
+  {
     "block": "vs_clockwork:chiseled_wanderlite",
     "mass": 1000,
     "friction": 0.4

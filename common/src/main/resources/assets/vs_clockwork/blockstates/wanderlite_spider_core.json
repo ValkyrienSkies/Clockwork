@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "vs_clockwork:block/wanderlite_spider_core"
+    },
+    "facing=east": {
+      "model": "vs_clockwork:block/wanderlite_spider_core",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "vs_clockwork:block/wanderlite_spider_core",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "vs_clockwork:block/wanderlite_spider_core",
+      "y": 270
+    }
+  }
+}

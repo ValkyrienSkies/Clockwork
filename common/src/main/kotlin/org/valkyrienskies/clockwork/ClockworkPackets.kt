@@ -1,5 +1,6 @@
 package org.valkyrienskies.clockwork
 
+import org.valkyrienskies.clockwork.content.adventure.fauna.spider.SpiderControlPacket
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrEntityTransitPacket
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrEffectPacket
 import org.valkyrienskies.clockwork.content.curiosities.tools.gatemakyr.GatemakyrCrossingPacket
@@ -156,7 +157,8 @@ enum class ClockworkPackets(
     RESIZE_TIRE(ResizeTirePacket::class.java, ::ResizeTirePacket),
     ADJUST_STRUT(StrutAdjustPacket::class.java, ::StrutAdjustPacket),
     METEOR_IMPACT(MeteorImpactPacket::class.java, ::MeteorImpactPacket),
-    METEOR_SHOWER_STATE(MeteorShowerStatePacket::class.java, ::MeteorShowerStatePacket);
+    METEOR_SHOWER_STATE(MeteorShowerStatePacket::class.java, ::MeteorShowerStatePacket),
+    SPIDER_CONTROL(SpiderControlPacket::class.java, ::SpiderControlPacket);
 
     init {
         packetChannel.registerPacket(type as Class<CWPacket>, factory as Function<FriendlyByteBuf, CWPacket>)

@@ -111,6 +111,9 @@ object ClockworkConfig {
         @ConfigCategory(title = "Wanderlite")
         val wanderlite = Wanderlite()
 
+        @ConfigCategory(title = "Wanderlite Spider")
+        val wanderliteSpider = WanderliteSpider()
+
         @ConfigCategory(title = "Wheel")
         val wheel = Wheel()
 
@@ -547,6 +550,41 @@ object ClockworkConfig {
     class UniversalJoint {
         @ConfigEntry(description = "The maximum distance (in blocks) allowed between two Universal Joints while connected.", min = 1.0)
         var maxUniversalJointDistance = 10.0
+    }
+
+    class WanderliteSpider {
+        @ConfigEntry(min = 1.0, description = "Maximum force in newtons a planted leg can exert. Six legs at 38000 N support 22.8 tonnes at 10 m/s².")
+        var maxForcePerLeg = 38000.0
+
+        @ConfigEntry(min = 0.1, description = "Seconds of sustained overload before the legs buckle.")
+        var overloadCollapseSeconds = 2.0
+
+        @ConfigEntry(min = 1.0, description = "Health points of each fully grown leg.")
+        var legMaxHealth = 16.0
+
+        @ConfigEntry(min = 0.1, description = "Seconds from a leg shattering until it can bear weight again.")
+        var legRegenSeconds = 20.0
+
+        @ConfigEntry(min = 0.0, description = "Damage dealt by a wild spider's bite, in health points.")
+        var biteDamage = 6.0
+
+        @ConfigEntry(min = 0.0, description = "Unladen forward walking speed in blocks per second.")
+        var walkSpeed = 7.5
+
+        @ConfigEntry(min = 0.0, description = "Unladen swimming speed in blocks per second.")
+        var swimSpeed = 3.6
+
+        @ConfigEntry(min = 0.0, description = "Unladen walking speed with a rider in blocks per second.")
+        var tamedWalkSpeed = 11.5
+
+        @ConfigEntry(min = 0.0, description = "Unladen sprinting speed with a rider in blocks per second.")
+        var tamedSprintSpeed = 14.5
+
+        @ConfigEntry(min = 0.0, description = "Unladen turning speed in radians per second.")
+        var turnSpeed = 2.6
+
+        @ConfigEntry(min = 0.0, description = "Distance in blocks at which a wild spider starts hunting players.")
+        var aggroRange = 18.0
     }
 
     class Wanderlite {
