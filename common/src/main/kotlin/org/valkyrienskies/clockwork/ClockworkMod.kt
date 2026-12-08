@@ -13,6 +13,8 @@ import org.valkyrienskies.clockwork.content.curiosities.clampotron.ClampotronCon
 import com.mojang.logging.LogUtils
 import com.simibubi.create.AllBlocks
 import com.simibubi.create.api.boiler.BoilerHeater
+import com.simibubi.create.api.contraption.BlockMovementChecks
+import com.simibubi.create.api.contraption.BlockMovementChecks.CheckResult
 import com.simibubi.create.foundation.data.CreateRegistrate
 import com.simibubi.create.foundation.item.ItemDescription
 import com.simibubi.create.foundation.item.TooltipModifier
@@ -41,10 +43,13 @@ import net.minecraft.world.level.block.ComposterBlock
 import org.slf4j.LoggerFactory
 import org.valkyrienskies.clockwork.client.render.airpocket.AirpocketRenderer
 import org.valkyrienskies.clockwork.content.contraptions.flap.dual_link.DualLinkHandler
+import org.valkyrienskies.clockwork.content.contraptions.phys.bearing.PhysBearingBlockEntity
+import org.valkyrienskies.clockwork.content.contraptions.phys.gimbal.GimbalBearingBlockEntity
 import org.valkyrienskies.clockwork.content.contraptions.phys.gimbal.quad_link.QuadLinkHandler
 import org.valkyrienskies.clockwork.content.contraptions.phys.hinge.HingeLinks
 import org.valkyrienskies.clockwork.content.physicalities.steering.DrivingControlLinks
 import org.valkyrienskies.clockwork.util.universal_joint.BlockAnchorLinks
+import org.valkyrienskies.clockwork.content.contraptions.phys.linear.PhysicalLinearBlockEntity
 import org.valkyrienskies.clockwork.content.contraptions.phys.linear.PhysicalPistonBlock
 import org.valkyrienskies.clockwork.content.curiosities.grippad.GripPadController
 import org.valkyrienskies.clockwork.content.curiosities.lubricant.LubricantData
@@ -149,6 +154,14 @@ object ClockworkMod {
         TAB_REGISTRY.register()
         PhysicalPistonBlock.registerPhysicsShape()
         WheelSurface.registerPhysics()
+        BlockMovementChecks.registerMovementAllowedCheck { _, world, pos ->
+            when (val be = world.getBlockEntity(pos)) {
+                is PhysBearingBlockEntity -> if (be.isRunning || be.partnerPos != null) CheckResult.FAIL else CheckResult.PASS
+                is PhysicalLinearBlockEntity -> if (be.isAssembled) CheckResult.FAIL else CheckResult.PASS
+                is GimbalBearingBlockEntity -> if (be.isRunning) CheckResult.FAIL else CheckResult.PASS
+                else -> CheckResult.PASS
+            }
+        }
 
         vsCore.registerAttachment(PocketForcesController::class.java)
         vsCore.registerAttachment(WanderliteSpiderController::class.java) { useTransientSerializer() }

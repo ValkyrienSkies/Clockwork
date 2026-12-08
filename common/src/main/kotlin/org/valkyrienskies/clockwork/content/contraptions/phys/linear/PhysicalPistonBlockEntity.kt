@@ -77,6 +77,10 @@ class PhysicalPistonBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
             return
         }
         val parent = level.getShipManagingPos(worldPosition)
+        if (!isWithinDetachmentRange(parent, ship, origin)) {
+            disconnect(level)
+            return
+        }
         ship.getAttachment<SplittingDisablerAttachment>()?.disableSplitting()
         val offset = displacement(parent, ship, worldPosition, origin, facing)
         if (!updateShaft(level, ship, origin, offset)) {
@@ -229,6 +233,10 @@ class PhysicalPistonBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
         val origin = shaftOrigin ?: return
         val ship = level.shipObjectWorld.loadedShips.getById(shaftShipId) ?: return
         val parent = level.getLoadedShipManagingPos(worldPosition)
+        if (!isWithinDetachmentRange(parent, ship, origin)) {
+            disconnect(level)
+            return
+        }
         val offset = displacement(parent, ship, worldPosition, origin, facing).roundToInt().coerceIn(-head, -tail)
         val internal = origin.relative(facing, -offset)
         val blocks = shipBlocks(level, ship)
@@ -238,6 +246,13 @@ class PhysicalPistonBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
         GlueAssembler.removeEmpty(level, glue)
         disconnect(level, if (offset == -head) PistonState.RETRACTED else PistonState.EXTENDED)
         playAssemblySound(level, worldPosition, false)
+    }
+
+    private fun isWithinDetachmentRange(parent: ServerShip?, ship: ServerShip, origin: BlockPos): Boolean {
+        val housingWorld = worldPosition.center.toJOML().also { parent?.transform?.shipToWorld?.transformPosition(it) }
+        val originWorld = ship.transform.shipToWorld.transformPosition(origin.center.toJOML(), Vector3d())
+        val maxDistance = MechanicalPistonBlock.maxAllowedPistonPoles() + 8.0
+        return housingWorld.distanceSquared(originWorld) <= maxDistance * maxDistance
     }
 
     private fun disconnect(level: ServerLevel, state: PistonState = PistonState.RETRACTED) {
