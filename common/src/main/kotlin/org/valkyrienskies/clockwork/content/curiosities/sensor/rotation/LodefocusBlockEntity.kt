@@ -5,10 +5,11 @@ import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.NonNullList
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
-import net.minecraft.world.SimpleContainer
+import net.minecraft.world.ContainerHelper
 import net.minecraft.world.WorldlyContainer
 import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.entity.player.Player
@@ -30,6 +31,21 @@ class LodefocusBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: Blo
     var insertionCooldown = 0
 
     override fun addBehaviours(behaviours: MutableList<BlockEntityBehaviour>?) {
+    }
+
+    override fun write(tag: CompoundTag, clientPacket: Boolean) {
+        super.write(tag, clientPacket)
+        ContainerHelper.saveAllItems(tag, inventory)
+    }
+
+    override fun read(tag: CompoundTag, clientPacket: Boolean) {
+        super.read(tag, clientPacket)
+        inventory.clear()
+        ContainerHelper.loadAllItems(tag, inventory)
+    }
+
+    private fun inventoryChanged() {
+        if (level?.isClientSide == false) notifyUpdate()
     }
 
     override fun tick() {
@@ -81,7 +97,9 @@ class LodefocusBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: Blo
     }
 
     override fun clearContent() {
+        if (isEmpty()) return
         inventory.clear()
+        inventoryChanged()
     }
 
     override fun getContainerSize(): Int {
@@ -104,12 +122,14 @@ class LodefocusBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: Blo
         if (inventory[slot].isEmpty) {
             inventory[slot] = ItemStack.EMPTY
         }
+        if (!result.isEmpty) inventoryChanged()
         return result
     }
 
     override fun removeItemNoUpdate(slot: Int): ItemStack {
         val result = inventory[slot]
         inventory[slot] = ItemStack.EMPTY
+        if (!result.isEmpty) inventoryChanged()
         return result
     }
 
@@ -131,6 +151,7 @@ class LodefocusBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: Blo
             }
             inventory[slot] = stack
             insertionCooldown = 10
+            inventoryChanged()
         }
     }
 
