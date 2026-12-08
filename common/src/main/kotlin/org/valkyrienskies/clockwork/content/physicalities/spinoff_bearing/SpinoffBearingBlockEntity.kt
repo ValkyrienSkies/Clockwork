@@ -88,9 +88,7 @@ class SpinoffBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
     var canConnect : Boolean = true
 
     override fun write(tag: CompoundTag, clientPacket: Boolean) {
-        if (clientPacket) {
-            super.write(tag, clientPacket)
-        }
+        super.write(tag, clientPacket)
         if (partnerPos != null) {
             tag.putInt("partnerX", partnerPos!!.x)
             tag.putInt("partnerY", partnerPos!!.y)
@@ -105,26 +103,22 @@ class SpinoffBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
         }
 
         tag.putBoolean("isLeader", isLeader)
-        super.write(tag, clientPacket)
     }
 
     override fun read(tag: CompoundTag, clientPacket: Boolean) {
         super.read(tag, clientPacket)
-        if (tag.contains("partnerX") && tag.contains("partnerY") && tag.contains("partnerZ")) {
-            val x = tag.getInt("partnerX")
-            val y = tag.getInt("partnerY")
-            val z = tag.getInt("partnerZ")
-            partnerPos = BlockPos(x, y, z)
+        partnerPos = if (tag.contains("partnerX") && tag.contains("partnerY") && tag.contains("partnerZ")) {
+            BlockPos(tag.getInt("partnerX"), tag.getInt("partnerY"), tag.getInt("partnerZ"))
+        } else {
+            null
         }
-        if (tag.contains("isLeader")) {
-            isLeader = tag.getBoolean("isLeader")
-        }
+        isLeader = tag.getBoolean("isLeader")
 
         if (tag.contains("overrideStatic")) {
             overrideStatic = true
         }
 
-        jointId = tag.getInt("jointId")
+        jointId = if (tag.contains("jointId")) tag.getInt("jointId") else -1
         shouldVerifyPartner = true
     }
 
@@ -135,21 +129,23 @@ class SpinoffBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
         if (shouldVerifyPartner) {
             partner = null
             partnerPos?.let { pPos ->
-                level?.getBlockEntity(pPos)?.let { be ->
-                    if (be is SpinoffBearingBlockEntity) {
-                        partner = be
-                        partnerShipId = level.getLoadedShipManagingPos(pPos)?.id
-                        partnerFacing = partner!!.facing
-                        if (isLeader) {
-                            shouldVerifyConnection = true
-                        }
+                val be = sLevel.getBlockEntity(pPos)
+                if (be is SpinoffBearingBlockEntity &&
+                    (be.partner === this || be.partnerPos == position) &&
+                    isValidPartnerLink(sLevel, be, checkProximity = true)
+                ) {
+                    partner = be
+                    partnerShipId = sLevel.getLoadedShipManagingPos(pPos)?.id
+                    partnerFacing = be.facing
+                    if (isLeader) {
+                        shouldVerifyConnection = true
                     }
                 }
             }
             if (partner == null) {
                 if (jointId != -1) {
                     ClockworkMod.LOGGER.warn(
-                        "Removing orphaned spinoff bearing joint at {} because partner {} is missing after load.",
+                        "Removing orphaned spinoff bearing joint at {} because partner {} is missing or invalid after load.",
                         blockPos,
                         partnerPos
                     )
@@ -157,14 +153,26 @@ class SpinoffBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
                 }
                 partnerPos = null
                 partnerShipId = null
+                partnerFacing = null
+                isLeader = false
+                overrideStatic = false
             }
             shouldVerifyPartner = false
+        }
+        partner?.let { currentPartner ->
+            val partnerAtPos = partnerPos?.let { pPos ->
+                pPos == currentPartner.position && sLevel.getBlockEntity(pPos) === currentPartner
+            } == true
+            val mutual = currentPartner.partner === this ||
+                (currentPartner.shouldVerifyPartner && currentPartner.partnerPos == position)
+            if (!partnerAtPos || !mutual || !isValidPartnerLink(sLevel, currentPartner, checkProximity = false)) {
+                disconnectBothAndRemoveJoint(sLevel)
+            }
         }
         val selfIsPowered = sLevel.hasNeighborSignal(position)
         canConnect = (reconnectDelay <= 0) && !selfIsPowered
         if (partner != null && !canConnect) {
-            partner?.disconnect()
-            disconnect()
+            disconnectBothAndRemoveJoint(sLevel)
         }
         if (partner == null && canConnect) {
             //search for a partner
@@ -309,7 +317,45 @@ class SpinoffBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
         partnerPos = null
         partnerShipId = null
         partnerFacing = null
+        isLeader = false
         reconnectDelay = 10
+    }
+
+    private fun isValidPartnerLink(sLevel: ServerLevel, other: SpinoffBearingBlockEntity, checkProximity: Boolean): Boolean {
+        if (other === this || other.isRemoved || other.level !== sLevel) return false
+        val selfShip = sLevel.getLoadedShipManagingPos(position)
+        val partnerShip = sLevel.getLoadedShipManagingPos(other.position)
+        if (selfShip == null && partnerShip == null) return false
+        if (selfShip?.id == partnerShip?.id) return false
+        if (!checkProximity) return true
+
+        val selfWorldFacing = facing.normal.toJOMLD().toWorldFacing(selfShip)
+        val partnerWorldFacing = other.facing.normal.toJOMLD().toWorldFacing(partnerShip)
+        if (selfWorldFacing.dot(partnerWorldFacing) > -0.75) return false
+
+        val selfAnchorLocal = position.toJOMLD().add(0.5, 0.5, 0.5).fma(0.5, facing.normal.toJOMLD())
+        val partnerAnchorLocal = other.position.toJOMLD().add(0.5, 0.5, 0.5).fma(0.5, other.facing.normal.toJOMLD())
+        val selfAnchorWorld = sLevel.toWorldCoordinates(selfAnchorLocal)
+        val partnerAnchorWorld = sLevel.toWorldCoordinates(partnerAnchorLocal)
+        return selfAnchorWorld.distanceSquared(partnerAnchorWorld) <= 4.0
+    }
+
+    private fun disconnectBothAndRemoveJoint(sLevel: ServerLevel) {
+        val oldPartner = partner
+        partner = null
+        removeTrackedJoint(sLevel)
+        disconnect()
+        shouldRemoveJoint = false
+        pendingRemovalJoint = null
+        oldPartner?.let {
+            if (it.partner === this) {
+                it.partner = null
+                it.removeTrackedJoint(sLevel)
+                it.disconnect()
+                it.shouldRemoveJoint = false
+                it.pendingRemovalJoint = null
+            }
+        }
     }
 
     private fun removeTrackedJoint(serverLevel: ServerLevel) {
@@ -376,14 +422,22 @@ class SpinoffBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
         return joint
     }
 
-    override fun destroy() {
-        if (level is ServerLevel) {
-            val sLevel = (level as ServerLevel)
-            sLevel.gtpa.removeJoint(jointId)
-            //println("tried to use GTPA to remove joint")
+    override fun remove() {
+        val sLevel = level as? ServerLevel
+        if (sLevel != null) {
+            disconnectBothAndRemoveJoint(sLevel)
         }
-        partner?.disconnect()
-        this.disconnect()
+        super.remove()
+    }
+
+    override fun destroy() {
+        val sLevel = level as? ServerLevel
+        if (sLevel != null) {
+            disconnectBothAndRemoveJoint(sLevel)
+        } else {
+            partner?.disconnect()
+            this.disconnect()
+        }
         super.destroy()
     }
 

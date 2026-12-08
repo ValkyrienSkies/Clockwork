@@ -23,6 +23,7 @@ import org.valkyrienskies.clockwork.ClockworkShapes
 import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.kelvin.util.KelvinExtensions.toMinecraft
 import org.valkyrienskies.mod.common.assembly.ICopyableBlock
+import org.valkyrienskies.mod.common.getShipManagingPos
 
 class SpinoffBearingBlock(properties: Properties) : DirectionalBlock(properties), IBE<SpinoffBearingBlockEntity>, ICopyableBlock {
 
@@ -113,10 +114,17 @@ class SpinoffBearingBlock(properties: Properties) : DirectionalBlock(properties)
             val z = tag.getInt("partnerZ")
             var vectorPartner = Vector3d(x.toDouble(), y.toDouble(), z.toDouble()).add(0.5, 0.5, 0.5)
 
-            val partnerId = tag.getLong("partnerShipId")
-            val centerMigrate = centerPositions[partnerId]
-            if (centerMigrate == null || oldShipIdToNewId[partnerId] == null) {
-                for (key in listOf("partnerX", "partnerY", "partnerZ", "partnerShipId")) tag.remove(key)
+            val hasPartnerShip = tag.contains("partnerShipId")
+            val partnerId = if (hasPartnerShip) tag.getLong("partnerShipId") else -1L
+            // Check .keys membership rather than get()/containsKey() because VS2's SingleItemMap
+            // returns default/identity values and true for containsKey() on uncopied ships.
+            val partnerCopied = hasPartnerShip && partnerId in centerPositions.keys && partnerId in oldShipIdToNewId.keys
+            val centerMigrate = if (partnerCopied) centerPositions[partnerId] else null
+            val newPartnerId = if (partnerCopied) oldShipIdToNewId[partnerId] else null
+            val hostShipId = level.getShipManagingPos(pos)?.id ?: -1L
+            if (centerMigrate == null || newPartnerId == null || newPartnerId == -1L || newPartnerId == hostShipId) {
+                for (key in listOf("partnerX", "partnerY", "partnerZ", "partnerShipId", "overrideStatic")) tag.remove(key)
+                tag.putBoolean("isLeader", false)
                 tag.putInt("jointId", -1)
                 return tag
             }
@@ -125,7 +133,7 @@ class SpinoffBearingBlock(properties: Properties) : DirectionalBlock(properties)
             tag.putInt("partnerX", bp.x)
             tag.putInt("partnerY", bp.y)
             tag.putInt("partnerZ", bp.z)
-            tag.putLong("partnerShipId", oldShipIdToNewId[partnerId] ?: -1)
+            tag.putLong("partnerShipId", newPartnerId)
 
             tag.putBoolean("overrideStatic", true)
 
@@ -133,6 +141,7 @@ class SpinoffBearingBlock(properties: Properties) : DirectionalBlock(properties)
             return tag
         }
 
-        return null
+        tag.remove("overrideStatic")
+        return tag
     }
 }
