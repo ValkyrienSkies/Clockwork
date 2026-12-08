@@ -57,7 +57,6 @@ import org.valkyrienskies.clockwork.content.kinetics.universal_shaft.UniversalSh
 import org.valkyrienskies.clockwork.content.logistics.gas.backtank.GasBackTankItem
 import org.valkyrienskies.clockwork.content.logistics.gas.backtank.GasBacktankItemRenderer
 import org.valkyrienskies.clockwork.content.physicalities.extendon.ExtendonHoseItem
-import org.valkyrienskies.clockwork.platform.CWItem
 import org.valkyrienskies.clockwork.util.builder.ClockworkRegistrate
 import java.util.function.Supplier
 
@@ -231,10 +230,8 @@ object ClockworkItems {
 
 
     @JvmField
-    val INCOMPLETE_WANDERWAND: ItemEntry<CWItem> =
-        REGISTRATE.item<CWItem>("incomplete_wanderwand") { properties: Item.Properties? ->
-            CWItem(properties!!)
-        }
+    val INCOMPLETE_WANDERWAND: ItemEntry<SequencedAssemblyItem> =
+        REGISTRATE.item("incomplete_wanderwand", ::SequencedAssemblyItem)
             .properties {
                 it.stacksTo(1)
                 it.rarity(Rarity.UNCOMMON)
