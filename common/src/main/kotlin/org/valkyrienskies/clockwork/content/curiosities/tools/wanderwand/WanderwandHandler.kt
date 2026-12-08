@@ -1,6 +1,7 @@
 package org.valkyrienskies.clockwork.content.curiosities.tools.wanderwand
 
 import com.simibubi.create.AllKeys
+import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.player.LocalPlayer
@@ -125,19 +126,39 @@ open class WanderwandHandler {
     }
 
     fun onMouseInput(button: Int, pressed: Boolean): Boolean {
-        if (!active) return false
-        else if (!pressed || (button != 1 && button != 0)) return false
+        return pressed && handlePress { it.matchesMouse(button) }
+    }
+
+    private val handledKeys = mutableSetOf<Int>()
+
+    fun onKeyPress(key: Int, scancode: Int, action: Int): Boolean {
         val mc = Minecraft.getInstance()
+        if (action == GLFW.GLFW_RELEASE) handledKeys.remove(scancode)
         if (mc.screen != null || mc.player == null) return false
-        if (button == 0) return currentTool!!.tool.handleLeftClick()
+        if (action == GLFW.GLFW_REPEAT) return scancode in handledKeys
+        if (action != GLFW.GLFW_PRESS) return false
+        handledKeys.remove(scancode)
+        if (!handlePress { it.matches(key, scancode) }) return false
+        handledKeys.add(scancode)
+        return true
+    }
+
+    private inline fun handlePress(matches: (KeyMapping) -> Boolean): Boolean {
+        val mc = Minecraft.getInstance()
+        val player = mc.player ?: return false
+        if (!active || mc.screen != null) return false
+        if (currentTool == ToolType.BIND && matches(mc.options.keyJump) && !player.onGround()) {
+            ClockworkPackets.sendToServer(WandJumpPacket())
+        }
+        if (matches(mc.options.keyAttack)) return currentTool!!.tool.handleLeftClick()
+        if (!matches(mc.options.keyUse)) return false
         if (currentTool == ToolType.SELECT || currentTool == ToolType.DESELECT) {
             val hit = mc.hitResult as? net.minecraft.world.phys.BlockHitResult
-            if (mc.player!!.isShiftKeyDown || (hit != null && mc.level?.getBlockEntity(hit.blockPos) is
+            if (player.isShiftKeyDown || (hit != null && mc.level?.getBlockEntity(hit.blockPos) is
                     org.valkyrienskies.clockwork.content.contraptions.phys.infuser.PhysicsInfuserBlockEntity)) return false
         }
 
-
-        return currentTool!!.tool.handleRightClick(mc.player!!.isCrouching)
+        return currentTool!!.tool.handleRightClick(player.isCrouching)
     }
 
     fun onKeyInput(key: Int, pressed: Boolean) {
@@ -145,18 +166,12 @@ open class WanderwandHandler {
             return
         }
 
-        if (currentTool == ToolType.BIND && key == GLFW.GLFW_KEY_SPACE && pressed) {
-            val mc = Minecraft.getInstance()
-            if (!(mc.player?.onGround() ?: true)) {
-                ClockworkPackets.sendToServer(WandJumpPacket())
-            }
-        }
-
         if (!AllKeys.TOOL_MENU.doesModifierAndCodeMatch(key)) {
             return
         }
 
-        if (pressed && !selectionScreen!!.focus) {
+        val mc = Minecraft.getInstance()
+        if (pressed && mc.screen == null && mc.player != null && !selectionScreen!!.focus) {
             selectionScreen!!.focus = true
         }
         if (!pressed && selectionScreen!!.focus) {

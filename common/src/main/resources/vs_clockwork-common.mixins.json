@@ -94,6 +94,7 @@
     "content.gatemakyr.MixinGateFlywheelCullData",
     "content.gatemakyr.MixinGateLevelRenderer",
     "client.MixinKeyboardInput",
+    "content.wanderwand.MixinKeyboardHandler",
     "client.MixinSoundEngine",
     "content.gravitron.MixinMouseHandler",
     "content.lubricant.MixinMinecraft",
