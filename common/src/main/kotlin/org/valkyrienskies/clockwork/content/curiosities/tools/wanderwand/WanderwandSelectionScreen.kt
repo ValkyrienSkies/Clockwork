@@ -152,6 +152,7 @@ class WanderwandSelectionScreen(private val tools: List<ToolType>, private val c
             poseStack.popPose()
         }
 
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f)
         RenderSystem.disableBlend()
         poseStack.popPose()
     }

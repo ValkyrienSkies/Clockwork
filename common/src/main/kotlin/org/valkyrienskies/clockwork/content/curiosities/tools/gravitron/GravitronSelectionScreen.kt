@@ -151,6 +151,7 @@ class GravitronSelectionScreen(private val tools: List<ToolType>, private val ca
             poseStack.pose().popPose()
         }
 
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f)
         RenderSystem.disableBlend()
         poseStack.pose().popPose()
     }
