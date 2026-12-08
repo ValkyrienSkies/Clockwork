@@ -68,7 +68,7 @@ class PhysBearingRenderer(context: BlockEntityRendererProvider.Context) : Kineti
 
         matrices.translate(-0.5, -0.5, -0.5)
 
-        val vertexConsumer = buffer.getBuffer(RenderType.translucent())
+        val vertexConsumer = buffer.getBuffer(RenderType.cutoutMipped())
 
         //Render partials
 

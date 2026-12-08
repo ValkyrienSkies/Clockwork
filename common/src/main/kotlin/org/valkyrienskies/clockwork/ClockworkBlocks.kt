@@ -504,6 +504,7 @@ object ClockworkBlocks {
             .transform(axeOrPickaxe())
             .transform(displaySource(ClockworkDisplaySources.PHYS_BEARING))
             .properties {
+                it.noOcclusion()
                 it.lightLevel { state: BlockState? -> PhysBearingBlock.getLight(state) }
             }
             .addLayer { Supplier { RenderType.cutout() } }
