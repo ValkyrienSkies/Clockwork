@@ -154,6 +154,7 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
 
     // Used for updating old clockwork versions
     private var serializationNeedsUpdating = false
+    private var missingJointTicks = 0
 
     // For the visuals
     private var animationInitialized = false
@@ -374,6 +375,7 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
         val level = level as? ServerLevel ?: return
         if (level.getBlockState(worldPosition).block !is BearingBlock) return
 
+        resetBearingState()
         originalFacing = facing
         val targetPosition = worldPosition.relative(originalFacing)
 
@@ -450,8 +452,14 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
     fun disassemble() {
         val level = level as? ServerLevel ?: return
         val partnerPos = partnerPos ?: return
+        if (joint == null) {
+            removeJoint(level)
+            sendData()
+            return
+        }
         val subShip = level.getLoadedShipManagingPos(partnerPos) ?: run {
             removeJoint(level)
+            sendData()
             return
         }
         val mainShip = level.getLoadedShipManagingPos(worldPosition)
@@ -473,6 +481,7 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
 
         val aabb = subShip.shipAABB ?: run {
             removeJoint(level)
+            sendData()
             return
         }
         val blocks = DenseBlockPosSet()
@@ -510,6 +519,24 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
         sendData()
     }
 
+    private fun resetBearingState() {
+        open = false
+        opening = false
+        openProgress = 0f
+        inOutCorner = 0f
+        cornerShrinking = false
+        aligning = false
+        brakeAngle = null
+        targetAngle = 0f
+        lockedCurrentAngle = 0f
+        lockedInterpolationStartAngle = 0f
+        lockedInterpolationGoalAngle = 0f
+        lockedInterpolationTick = 0
+        sequencedAngleLimit = -1.0f
+        sequencedAngleProgress = 0.0f
+        missingJointTicks = 0
+    }
+
     private fun removeJoint(level: ServerLevel) {
         if (jointId != -1) {
             level.gtpa.removeJoint(jointId)
@@ -519,6 +546,7 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
         partnerPos = null
         partnerAnchor = null
         neutralRelativeRotation = Quaterniond()
+        resetBearingState()
     }
 
     fun updateJoint(level: ServerLevel? = this.level as? ServerLevel) {
@@ -562,6 +590,29 @@ class PhysBearingBlockEntity(type: BlockEntityType<*>?, pos: BlockPos?, state: B
         if (jointId != lastSyncedJointId) {
             lastSyncedJointId = jointId
             sendData()
+        }
+
+        if (jointId != -1 && queuedJointToAdd == null) {
+            val serverLevel = level as ServerLevel
+            val partner = partnerPos
+            val partnerShip = partner?.let { serverLevel.getShipManagingPos(it) }
+            val emptyLoadedShip = partner?.let { serverLevel.getLoadedShipManagingPos(it) }?.let { it.shipAABB == null } == true
+            if (partner == null || partnerShip == null || emptyLoadedShip) {
+                removeJoint(serverLevel)
+                lastSyncedJointId = jointId
+                sendData()
+                return
+            }
+            if (joint == null) {
+                if (++missingJointTicks > 5) {
+                    removeJoint(serverLevel)
+                    lastSyncedJointId = jointId
+                    sendData()
+                    return
+                }
+            } else {
+                missingJointTicks = 0
+            }
         }
 
         if (joint == null) brakeAngle = null
