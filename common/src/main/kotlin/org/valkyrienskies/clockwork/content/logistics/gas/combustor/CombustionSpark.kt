@@ -19,21 +19,12 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Physically grounded "Spark Bubble" ignition helper.
- *
- * Instead of cheating reaction requirements or injecting huge bulk heat, a small finite spark
- * ([DEFAULT_SPARK_JOULES]) heats only a tiny local micro-bubble of the node's gas mixture up to
- * [DEFAULT_SPARK_TARGET_K], evaluates Kelvin's real reaction recipes and every requirement on that
- * bubble, and then propagates the flame front into the remaining cold gas only if the exothermic
- * heat released sustains the reaction temperature.
- *
- * Total mass and energy are conserved: inert gases receive only the tiny spark joules, overly
- * diluted mixtures quench immediately, and endothermic reactions self-extinguish.
+ Helper object for the combustion block.
+ It works by simulating a spark heating up a tiny amount of gas to try to get it to combust.
  */
 object CombustionSpark {
     const val DEFAULT_SPARK_JOULES = 2000.0
     const val DEFAULT_SPARK_TARGET_K = 1050.0
-
     private const val MIN_BUBBLE_REACTANT_KG = 1e-9
     private const val MAX_FLAME_STEPS = 32
     private const val REQUIREMENT_BISECTION_STEPS = 16
