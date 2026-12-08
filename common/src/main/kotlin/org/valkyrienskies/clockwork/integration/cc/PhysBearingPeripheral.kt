@@ -12,16 +12,16 @@ import org.valkyrienskies.clockwork.platform.api.ContraptionController
 import org.valkyrienskies.mod.common.getShipManagingPos
 
 class PhysBearingPeripheral(private val be: PhysBearingBlockEntity): IPeripheral {
-    @LuaFunction fun assemble() = be.assemble()
-    @LuaFunction fun disassemble() = be.disassemble()
+    @LuaFunction(mainThread = true) fun assemble() = be.assemble()
+    @LuaFunction(mainThread = true) fun disassemble() = be.disassemble()
 
-    @LuaFunction fun setFollowAngleMode() {
+    @LuaFunction(mainThread = true) fun setFollowAngleMode() {
         be.movementMode!!.setValue(ContraptionController.LockedMode.FOLLOW_ANGLE.ordinal)
     }
-    @LuaFunction fun setUnlockedMode() {
+    @LuaFunction(mainThread = true) fun setUnlockedMode() {
         be.movementMode!!.setValue(ContraptionController.LockedMode.UNLOCKED.ordinal)
     }
-    @LuaFunction fun setAngle(angle: Double) {
+    @LuaFunction(mainThread = true) fun setAngle(angle: Double) {
         be.setAngle(angle.toFloat())
     }
 
@@ -29,9 +29,9 @@ class PhysBearingPeripheral(private val be: PhysBearingBlockEntity): IPeripheral
     @LuaFunction fun isActive() = be.isRunning
     @LuaFunction fun isInFollowAngleMode() = be.movementMode!!.get() == ContraptionController.LockedMode.FOLLOW_ANGLE
 
-    @LuaFunction fun getConnectedToShip() = be.level.getShipManagingPos(be.partnerPos ?: BlockPos(0, 0, 0))?.id ?: -1
+    @LuaFunction(mainThread = true) fun getConnectedToShip() = be.level.getShipManagingPos(be.partnerPos ?: BlockPos(0, 0, 0))?.id ?: -1
     @LuaFunction fun getTargetAngle() = be.targetAngle
-    @LuaFunction fun getActualAngle() = be.getActualAngle()
+    @LuaFunction(mainThread = true) fun getActualAngle() = be.getActualAngle()
 
     @LuaFunction fun getRPM() = be.speed
     @LuaFunction fun getFacingDirection() = be.blockState.getValue(BlockStateProperties.FACING).getName()
