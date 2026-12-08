@@ -13,7 +13,6 @@ import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RegisterParticleProvidersEvent;
 import net.minecraftforge.event.AddPackFindersEvent;
 import net.minecraftforge.event.AddReloadListenerEvent;
-import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.DistExecutor;
@@ -90,7 +89,6 @@ public class ClockworkModForge {
         modEventBus.addListener(ClockworkModForge::init);
         ClockworkMod.init();
 
-        modEventBus.addListener(this::onTabModify);
         modEventBus.addListener(this::addPackFinders);
 
 //        //todo fix forge vscore issue
@@ -116,12 +114,6 @@ public class ClockworkModForge {
 
     private void registerResourceManagers(AddReloadListenerEvent event) {
 
-    }
-
-    private void onTabModify(BuildCreativeModeTabContentsEvent event) {
-        if (event.getTabKey() == ClockworkMod.INSTANCE.getBASE_CREATIVE_TABINFO()) {
-            event.accept(ClockworkBlocks.BALLOON_CASING.asItem());
-        }
     }
 
     public static void init(final FMLCommonSetupEvent event) {

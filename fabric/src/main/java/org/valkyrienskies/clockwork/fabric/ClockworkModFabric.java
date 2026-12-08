@@ -8,7 +8,6 @@ import io.github.fabricators_of_create.porting_lib.entity.events.LivingEntityEve
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
-import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
 import net.minecraftforge.fml.config.ModConfig;
 import org.valkyrienskies.clockwork.*;
 import org.valkyrienskies.mod.fabric.common.ValkyrienSkiesModFabric;
@@ -66,10 +65,6 @@ public class ClockworkModFabric implements ModInitializer {
 
         FabricClockworkSounds.init();
         registerServerEvents();
-
-        ItemGroupEvents.modifyEntriesEvent(ClockworkMod.INSTANCE.getBASE_CREATIVE_TABINFO()).register(content -> {
-            content.addAfter(ClockworkBlocks.BALLOON_CASING.asItem(), ClockworkBlocks.IMPACT_SENSOR.asStack());
-        });
 
         if (Platform.isModLoaded("computercraft")) {
             registerPeripheralLookup();
