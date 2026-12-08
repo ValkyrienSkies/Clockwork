@@ -121,6 +121,9 @@ open class RedstoneResistorBlockEntity(type: BlockEntityType<*>?, pos: BlockPos,
             ClockworkLang.translateDirect("contraptions.resistor.resist_direction"), this,
             ResistorValueBox()
         )
+        resistDirection.withCallback {
+            if (level?.isClientSide == false) detachKinetics()
+        }
         behaviours.add(resistDirection)
     }
 
