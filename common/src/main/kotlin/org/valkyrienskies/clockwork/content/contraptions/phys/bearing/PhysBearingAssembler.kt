@@ -151,6 +151,7 @@ object PhysBearingAssembler {
                 level.removeBlockEntity(itPos)
                 level.getChunk(itPos).setBlockState(itPos, Blocks.AIR.defaultBlockState(), true)
             }
+            org.valkyrienskies.clockwork.ClockworkMod.cleanupRelocatedKelvinNodes(level, blocks)
             WandLinkTransfer.moveRegion(
                 level, blocks.toSet(), originCenter, toCenter)
         }

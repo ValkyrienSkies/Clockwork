@@ -27,13 +27,17 @@ import dev.architectury.registry.registries.DeferredRegister
 import dev.architectury.registry.registries.RegistrySupplier
 import net.createmod.catnip.lang.FontHelper
 import net.createmod.ponder.api.level.PonderLevel
+import net.minecraft.core.BlockPos
 import net.minecraft.core.registries.Registries
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceKey
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.item.CreativeModeTab
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.Level
+import net.minecraft.world.level.block.ComposterBlock
 import org.slf4j.LoggerFactory
 import org.valkyrienskies.clockwork.client.render.airpocket.AirpocketRenderer
 import org.valkyrienskies.clockwork.content.contraptions.flap.dual_link.DualLinkHandler
@@ -73,7 +77,10 @@ import org.valkyrienskies.kelvin.KelvinMod
 import org.valkyrienskies.kelvin.api.DuctNetwork
 import org.valkyrienskies.kelvin.impl.DuctNetworkServer
 import org.valkyrienskies.kelvin.impl.registry.GasTypeRegistry
+import org.valkyrienskies.kelvin.util.INodeBlock
+import org.valkyrienskies.kelvin.util.KelvinExtensions.toDuctNodePos
 import org.valkyrienskies.mod.api.vsApi
+import org.valkyrienskies.mod.common.assembly.VSAssemblyEvents
 import org.valkyrienskies.mod.common.shipObjectWorld
 import org.valkyrienskies.mod.common.vsCore
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -262,6 +269,22 @@ object ClockworkMod {
         vsApi.collisionStartEvent.on(GooBlockController::onCollision)
         vsApi.collisionStartEvent.on(MeteorStorm::onCollision)
 
+        VSAssemblyEvents.beforeCopy.on { event ->
+            val movedNodes = event.blockPositions.filter { pos ->
+                val block = event.level.getBlockState(pos).block
+                block is INodeBlock || block is ComposterBlock
+            }
+            if (movedNodes.isNotEmpty()) {
+                event.tempData["ClockworkKelvinNodes"] = CompoundTag().apply {
+                    putLongArray("Positions", movedNodes.map { it.asLong() }.toLongArray())
+                }
+            }
+        }
+        VSAssemblyEvents.onPasteAfterBlocksAreLoaded.on { event ->
+            val tag = event.tempData["ClockworkKelvinNodes"] ?: return@on
+            cleanupRelocatedKelvinNodes(event.level, tag.getLongArray("Positions").map(BlockPos::of))
+        }
+
         vsApi.physTickEvent.on {
             GravitronController.timeStep(it.world, it.delta)
             Magnetism.physicsTick(it.world)
@@ -294,6 +317,20 @@ object ClockworkMod {
     fun registerHeaters() {
         // Needs to be deferred (event.enqueueWork) on forge, but fabric it can be run immediately
         ClockworkBoilerHeaters.init()
+    }
+
+    internal fun cleanupRelocatedKelvinNodes(level: ServerLevel, positions: Collection<BlockPos>) {
+        if (positions.isEmpty()) return
+        val kelvin = getKelvin(level)
+        val dimension = level.dimension().location()
+        for (pos in positions) {
+            val block = level.getBlockState(pos).block
+            if (block is INodeBlock || block is ComposterBlock) continue
+            val nodePos = pos.toDuctNodePos(dimension)
+            val incident = kelvin.edges.keys.filter { it.first == nodePos || it.second == nodePos }
+            for ((nodeA, nodeB) in incident) kelvin.removeEdge(nodeA, nodeB)
+            if (kelvin.getNodeAt(nodePos) != null) kelvin.removeNode(nodePos)
+        }
     }
     @JvmStatic
     fun physTickOnce(dimensionId: String, fn: (level: PhysLevel, delta: Double, tryNextTick: () -> Unit) -> Unit) {
