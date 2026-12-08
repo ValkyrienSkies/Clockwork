@@ -24,10 +24,7 @@ import org.valkyrienskies.kelvin.api.nodes.ValveDuctNode
 import kotlin.math.abs
 
 class ValveDuctBlockEntity(typeIn: BlockEntityType<*>, pos: BlockPos, state: BlockState) : KNodeKineticBlockEntity(typeIn, pos, state), IConnectable, IThinkable {
-    private val inputSide get() = Direction.entries.first {
-        it.axis != blockState.getValue(BlockStateProperties.FACING).axis && it.axis != ValveDuctBlock.getDuctAxis(blockState) &&
-            it.axisDirection == Direction.AxisDirection.POSITIVE
-    }
+    private val inputSide get() = blockState.getValue(BlockStateProperties.FACING).opposite
 
     override fun acceptsThinkable(side: Direction) = side == inputSide
     override fun providesThinkable(side: Direction) = side == inputSide.opposite
