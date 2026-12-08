@@ -1,8 +1,10 @@
 package org.valkyrienskies.clockwork.util
 
+import com.simibubi.create.AllBlocks
 import com.simibubi.create.api.contraption.BlockMovementChecks
 import com.simibubi.create.content.contraptions.AssemblyException
 import com.simibubi.create.content.contraptions.StructureTransform
+import com.simibubi.create.content.contraptions.chassis.StickerBlock
 import com.simibubi.create.content.contraptions.glue.SuperGlueEntity
 import net.createmod.catnip.data.UniqueLinkedList
 import net.minecraft.core.BlockPos
@@ -155,8 +157,8 @@ object GlueAssembler {
         if (BlockMovementChecks.isBrittle(newState)) return false
 
         // Either side might be sticky
-        val sticky = SuperGlueEntity.isSideSticky(level, pos, direction) ||
-                SuperGlueEntity.isSideSticky(level, newPos, direction.opposite)
+        val sticky = isSideSticky(level, pos, state, direction) ||
+                isSideSticky(level, newPos, newState, direction.opposite)
         if (!sticky) return false
 
         // Slime / honey but not both
@@ -170,6 +172,13 @@ object GlueAssembler {
         ) return false
 
         return true
+    }
+
+    private fun isSideSticky(level: Level, pos: BlockPos, state: BlockState, direction: Direction): Boolean {
+        if (AllBlocks.STICKER.has(state)) {
+            return state.getValue(StickerBlock.FACING) == direction && state.getValue(StickerBlock.EXTENDED)
+        }
+        return SuperGlueEntity.isSideSticky(level, pos, direction)
     }
 
     private fun isAllowed(state: BlockState): Boolean {
