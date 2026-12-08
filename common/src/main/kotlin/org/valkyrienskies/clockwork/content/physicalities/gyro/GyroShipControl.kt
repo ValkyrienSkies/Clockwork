@@ -33,7 +33,11 @@ class GyroShipControl : ShipPhysicsListener, ServerTickListener {
     var powerAngular = 0.0
     var gyros = 0
         set(v) {
-            field = v; deleteIfEmpty()
+            field = v.coerceAtLeast(0)
+            if (field == 0) {
+                speed = 0f
+                ship?.removeAttachment<GyroShipControl>()
+            }
         }
     var consumed = 0f
         private set
@@ -70,12 +74,6 @@ class GyroShipControl : ShipPhysicsListener, ServerTickListener {
         return y.coerceIn(0.0, 100.0)
     }
 
-    private fun deleteIfEmpty() {
-        if (gyros <= 0) {
-            ship?.removeAttachment<GyroShipControl>()
-        }
-    }
-
     fun pointTowards(shipUp: Vector3dc, power: Float) {
         this.shipUp = shipUp//Quaterniond(AxisAngle4d(seatDir.normal.toJOMLD().angle(targetDirection), axis)).normalize()
         this.targetStrength = power
@@ -96,6 +94,7 @@ class GyroShipControl : ShipPhysicsListener, ServerTickListener {
         fun getOrCreate(ship: LoadedServerShip): GyroShipControl {
             return ship.getAttachment<GyroShipControl>()
                 ?: GyroShipControl().also {
+                    it.ship = ship
                     ship.setAttachment(it)
                 }
         }

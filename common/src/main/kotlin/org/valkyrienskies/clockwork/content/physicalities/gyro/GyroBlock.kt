@@ -13,7 +13,6 @@ import net.minecraft.world.InteractionResult
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.Level
-import net.minecraft.world.level.LevelAccessor
 import net.minecraft.world.level.LevelReader
 import net.minecraft.world.level.block.RenderShape
 import net.minecraft.world.level.block.entity.BlockEntityType
@@ -51,6 +50,7 @@ class GyroBlock(properties: Properties) : KineticBlock(properties), IBE<GyroBloc
     override fun onPlace(state: BlockState, level: Level, pos: BlockPos, oldState: BlockState, isMoving: Boolean) {
         super.onPlace(state, level, pos, oldState, isMoving)
 
+        if (state.`is`(oldState.block)) return
         if (level.isClientSide) return
         level as ServerLevel
 
@@ -58,17 +58,14 @@ class GyroBlock(properties: Properties) : KineticBlock(properties), IBE<GyroBloc
         GyroShipControl.getOrCreate(ship).gyros += 1
     }
 
-    override fun destroy(level: LevelAccessor, pos: BlockPos, state: BlockState) {
-        super.destroy(level, pos, state)
+    override fun onRemove(state: BlockState, level: Level, pos: BlockPos, newState: BlockState, isMoving: Boolean) {
+        super.onRemove(state, level, pos, newState, isMoving)
 
-        if (level.isClientSide) return
-        level as ServerLevel
-
-        level.getShipObjectManagingPos(pos)?.let {
-            it.getAttachment<GyroShipControl>()?.let { control ->
-                control.gyros -= 1
-            }
-        }
+        if (state.`is`(newState.block) || level !is ServerLevel) return
+        val ship = level.getShipObjectManagingPos(pos) ?: return
+        val control = ship.getAttachment<GyroShipControl>() ?: return
+        control.ship = ship
+        control.gyros -= 1
     }
 
     override fun hasShaftTowards(world: LevelReader?, pos: BlockPos?, state: BlockState?, face: Direction): Boolean {
