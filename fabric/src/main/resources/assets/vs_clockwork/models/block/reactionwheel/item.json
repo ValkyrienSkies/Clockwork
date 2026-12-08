@@ -1,7 +1,7 @@
 {
   "parent": "vs_clockwork:block/reactionwheel/reactionwheel",
   "loader": "porting_lib:obj",
-  "flip_v": true,
+  "flipV": true,
   "model": "vs_clockwork:models/block/reactionwheel/reactionwheel_shaft.obj",
   "display": {
     "gui": {
