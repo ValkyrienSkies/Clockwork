@@ -99,6 +99,10 @@ class UniversalShaftBlockEntity(typeIn: BlockEntityType<*>?, pos: BlockPos?, sta
     }
 
     override fun setConnection(id: UUID?, target: BlockPos?, primary: Boolean) {
+        setConnection(id, target, primary, reattachKinetics = true)
+    }
+
+    internal fun setConnection(id: UUID?, target: BlockPos?, primary: Boolean, reattachKinetics: Boolean): Boolean {
         val changed = linkId != id || connectedPos != target || main != primary
         val other = target?.takeIf { level?.hasChunkAt(it) == true }?.let { level?.getBlockEntity(it) as? UniversalShaftBlockEntity }
         val reconnect = connectedPos != target || connectedBe !== other
@@ -110,8 +114,9 @@ class UniversalShaftBlockEntity(typeIn: BlockEntityType<*>?, pos: BlockPos?, sta
         linkId = id; connectedPos = target; main = primary
         connectedBe = other; connectedJoint = other
         if (target == null) updateStress(0f)
-        if (reconnect && !isRemoved) attachKinetics()
+        if (reattachKinetics && reconnect && !isRemoved) attachKinetics()
         if (changed) { setChanged(); sendData() }
+        return reconnect && !isRemoved
     }
 
     override fun updateStress(value: Float) {

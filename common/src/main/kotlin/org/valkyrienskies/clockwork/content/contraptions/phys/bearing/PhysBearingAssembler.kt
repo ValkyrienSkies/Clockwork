@@ -2,6 +2,7 @@ package org.valkyrienskies.clockwork.content.contraptions.phys.bearing
 
 import net.minecraft.core.BlockPos
 import com.simibubi.create.content.contraptions.StructureTransform
+import com.simibubi.create.content.kinetics.base.KineticBlockEntity
 import org.valkyrienskies.clockwork.content.curiosities.tools.wanderwand.WandLinkTransfer
 import org.valkyrienskies.clockwork.util.GlueAssembler
 import org.valkyrienskies.mod.util.updateBlock
@@ -52,8 +53,16 @@ object PhysBearingAssembler {
         // Transfer block-entity data
         if (state.hasBlockEntity() && be != null && tag != null) {
             val newBlockentity = checkNotNull(level.getBlockEntity(to)) { "Missing destination block entity at $to" }
-            tag.putInt("x", to.x); tag.putInt("y", to.y); tag.putInt("z", to.z)
-            newBlockentity.load(tag)
+            val loadedTag = tag.copy()
+            loadedTag.putInt("x", to.x); loadedTag.putInt("y", to.y); loadedTag.putInt("z", to.z)
+            if (newBlockentity is KineticBlockEntity && from != to) {
+                loadedTag.remove("Speed")
+                loadedTag.remove("Source")
+                loadedTag.remove("Network")
+                loadedTag.remove("Sequence")
+                loadedTag.putBoolean("NeedsSpeedUpdate", true)
+            }
+            newBlockentity.load(loadedTag)
             transforms.forEach { it.apply(newBlockentity) }
         }
     }

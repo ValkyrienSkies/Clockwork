@@ -13,6 +13,7 @@ import org.joml.Vector3d
 import org.valkyrienskies.clockwork.ClockworkConfig
 import org.valkyrienskies.clockwork.ClockworkSounds
 import org.valkyrienskies.clockwork.ClockworkMod
+import org.valkyrienskies.clockwork.content.kinetics.universal_shaft.UniversalShaftBlockEntity
 import org.valkyrienskies.clockwork.content.physicalities.extendon.ExtendonBlockEntity
 import org.valkyrienskies.clockwork.util.DuctNetworkUtils.configureMetalDuctEdge
 import org.valkyrienskies.kelvin.api.DuctEdge
@@ -123,10 +124,17 @@ class BlockAnchorLinks : SavedData() {
     }
 
     private fun updateBlocks(level: ServerLevel, link: Link) {
+        val shaftsToAttach = mutableListOf<UniversalShaftBlockEntity>()
         for ((anchor, other) in listOf(link.a to link.b, link.b to link.a)) {
             if (!level.hasChunkAt(anchor.pos)) continue
             val endpoint = level.getBlockEntity(anchor.pos) as? BlockAnchorEndpoint ?: continue
-            endpoint.setConnection(link.id, other.pos, anchor == link.a)
+            if (endpoint is UniversalShaftBlockEntity) {
+                if (endpoint.setConnection(link.id, other.pos, anchor == link.a, reattachKinetics = false)) {
+                    shaftsToAttach.add(endpoint)
+                }
+            } else {
+                endpoint.setConnection(link.id, other.pos, anchor == link.a)
+            }
             if (endpoint is GasLinkBlockEntity) {
                 endpoint.updateLength(link.length)
                 if (!link.pending && link.jointId != null && endpoint.distanceJointId != link.jointId) {
@@ -136,6 +144,9 @@ class BlockAnchorLinks : SavedData() {
                     endpoint.sphericalJointId = link.alignmentId
                 }
             }
+        }
+        for (shaft in shaftsToAttach) {
+            if (!shaft.isRemoved) shaft.attachKinetics()
         }
     }
 
