@@ -82,7 +82,7 @@ class WheelHubBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockS
     private var parentId: Long? = null
     private var bodyDimension: String? = null
     private var appliedJoint: VSRevoluteJoint? = null
-    private var collisionParent: Long? = null
+    @Volatile private var collisionParent: Long? = null
     private val stepAssist = WheelStepAssist()
     private val interactions = WheelInteractions()
     private val hazards = TireHazards()
@@ -238,6 +238,7 @@ class WheelHubBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockS
             body = null
             bodyId = -1
             jointId = -1
+            collisionParent = null
         }
         val config = ClockworkConfig.SERVER.wheel
         val assistMode = tire?.type?.stepAssist(config) ?: TireType.StepAssist.NONE
@@ -261,6 +262,7 @@ class WheelHubBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockS
             bodyId = body.id
             owner = blockPos
             parentId = parent?.id
+            collisionParent = null
             bodyDimension = dimension
             setChanged()
             sendData()
@@ -335,6 +337,7 @@ class WheelHubBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockS
             jointId = physics.addJoint(next)
             appliedJoint = next
         } else if (existing.shipId0 != next.shipId0 || existing.pose0 != next.pose0) {
+            existing.shipId0?.takeIf { it != current.parentId }?.let { physics.enableCollisionBetween(it, current.bodyId) }
             physics.removeJoint(jointId)
             jointId = physics.addJoint(next)
             appliedJoint = next
@@ -411,6 +414,7 @@ class WheelHubBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockS
         tag.putInt("WheelJoint", jointId)
         owner?.let { tag.putLong("WheelOwner", it.asLong()) }
         parentId?.let { tag.putLong("WheelParent", it) }
+        collisionParent?.let { tag.putLong("WheelCollisionParent", it) }
         bodyDimension?.let { tag.putString("WheelDimension", it) }
     }
 
@@ -429,12 +433,18 @@ class WheelHubBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockS
         jointId = if (tag.contains("WheelJoint")) tag.getInt("WheelJoint") else -1
         owner = if (tag.contains("WheelOwner")) BlockPos.of(tag.getLong("WheelOwner")) else null
         parentId = if (tag.contains("WheelParent")) tag.getLong("WheelParent") else null
+        collisionParent = when {
+            tag.contains("WheelCollisionParent") -> tag.getLong("WheelCollisionParent")
+            bodyId >= 0L -> parentId
+            else -> null
+        }
         bodyDimension = if (tag.contains("WheelDimension")) tag.getString("WheelDimension") else null
         if (!clientPacket && owner != blockPos) {
             bodyId = -1
             jointId = -1
             owner = null
             parentId = null
+            collisionParent = null
             bodyDimension = null
         }
         if (level?.isClientSide == true) WheelEffects.indexHub(this)
@@ -463,7 +473,7 @@ class WheelHubBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockS
 
     fun prepareMove(world: ServerLevel) {
         if (bodyId >= 0 && owner == blockPos)
-            movingBodies.getOrPut(world) { HashMap() }[blockPos] = BodyReference(bodyId, jointId, parentId)
+            movingBodies.getOrPut(world) { HashMap() }[blockPos] = BodyReference(bodyId, jointId, parentId, collisionParent ?: parentId)
     }
 
     private data class Drive(val bodyId: Long, val parentId: Long?, val pose: VSJointPose,
@@ -578,7 +588,7 @@ class WheelHubBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockS
     companion object {
         private val WIDTH_CLIPBOARD = BehaviourType<SizeClipboard>("wheel_width")
         private val THICKNESS_CLIPBOARD = BehaviourType<SizeClipboard>("wheel_thickness")
-        private data class BodyReference(val body: Long, val joint: Int, val parent: Long?)
+        private data class BodyReference(val body: Long, val joint: Int, val parent: Long?, val collisionParent: Long?)
         private val movingBodies = WeakHashMap<ServerLevel, MutableMap<BlockPos, BodyReference>>()
 
         fun moveBodies(world: ServerLevel, destination: (BlockPos) -> BlockPos?) {
@@ -592,6 +602,7 @@ class WheelHubBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: BlockS
                 hub.jointId = reference.joint
                 hub.owner = from
                 hub.parentId = reference.parent
+                hub.collisionParent = reference.collisionParent
                 hub.bodyDimension = world.dimensionId
                 hub.setChanged()
                 hub.sendData()

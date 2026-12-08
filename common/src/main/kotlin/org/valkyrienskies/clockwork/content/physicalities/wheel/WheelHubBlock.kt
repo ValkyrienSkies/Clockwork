@@ -123,7 +123,7 @@ class WheelHubBlock(properties: Properties) : BearingBlock(properties), IBE<Whee
         }
 
         fun clearBodyReference(tag: CompoundTag) {
-            for (key in listOf("WheelBody", "WheelJoint", "WheelOwner", "WheelParent", "WheelDimension")) tag.remove(key)
+            for (key in listOf("WheelBody", "WheelJoint", "WheelOwner", "WheelParent", "WheelCollisionParent", "WheelDimension")) tag.remove(key)
         }
 
         fun parts(size: WheelSize, type: TireType?): List<Item> =
