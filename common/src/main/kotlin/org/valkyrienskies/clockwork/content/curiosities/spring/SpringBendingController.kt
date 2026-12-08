@@ -29,10 +29,11 @@ internal object SpringBendingController {
         else snapshots[dimension] = Snapshot(springs, System.nanoTime() + 1_000_000_000L)
     }
 
-    fun tick(level: PhysLevel) {
+    fun tick(level: PhysLevel, delta: Double = 1.0 / 60.0) {
         val snapshot = snapshots[level.dimension] ?: return
         if (System.nanoTime() > snapshot.expires) { snapshots.remove(level.dimension, snapshot); return }
         val joints = level as? VsiPhysLevel ?: return
+        val dt = if (delta.isFinite()) delta.coerceIn(1.0 / 240.0, 1.0 / 20.0) else 1.0 / 60.0
         for (spring in snapshot.springs) {
             if (joints.getJointById(spring.joint) == null || joints.getJointById(spring.alignment) == null) continue
             val a = if (spring.a.ship < 0) null else (level.getShipById(spring.a.ship) ?: continue)
@@ -49,12 +50,29 @@ internal object SpringBendingController {
             val chord = pointB.sub(pointA, Vector3d())
             if (chord.lengthSquared() < 1e-6) continue
             val direction = Vector3d(chord).normalize()
-            val chordAngularVelocity = chord.cross(velocity(b, pointB).sub(velocity(a, pointA)), Vector3d()).div(chord.lengthSquared())
+            val relVel = velocity(b, pointB).sub(velocity(a, pointA))
+            val chordAngularVelocity = chord.cross(relVel, Vector3d()).div(chord.lengthSquared())
+            // Explicit spring forces with zero damping inject discrete-time O(dt * k) energy per tick.
+            // Keep a minimal passive stability floor proportional to dt * stiffness when user damping is near zero.
+            val minBendingDamping = (14.0 / 5.25) * 1.5 * dt * spring.settings.stiffness
+            val effectiveSettings = if (spring.settings.damping < minBendingDamping)
+                spring.settings.copy(damping = minBendingDamping) else spring.settings
             val torqueA = SpringBending.torque(vector(spring.a.normal, a), direction, vector(spring.a.side, a),
-                Vector3d(a?.angularVelocity ?: Vector3d()).sub(chordAngularVelocity), spring.mass, spring.settings)
+                Vector3d(a?.angularVelocity ?: Vector3d()).sub(chordAngularVelocity), spring.mass, effectiveSettings)
             val torqueB = SpringBending.torque(vector(spring.b.normal, b), Vector3d(direction).negate(), vector(spring.b.side, b),
-                Vector3d(b?.angularVelocity ?: Vector3d()).sub(chordAngularVelocity), spring.mass, spring.settings)
+                Vector3d(b?.angularVelocity ?: Vector3d()).sub(chordAngularVelocity), spring.mass, effectiveSettings)
             val force = SpringBending.reactionForce(torqueA, torqueB, chord)
+            val axialStabilityDamp = (87.5 * spring.settings.stiffness * 1.5 * dt - 14.0 * spring.settings.damping).coerceAtLeast(0.0) * spring.mass
+            if (axialStabilityDamp > 0.0) {
+                force.fma(axialStabilityDamp * relVel.dot(direction), direction)
+            }
+            val twistStabilityDamp = (7.0 * spring.settings.twist * 1.5 * dt - 2.625 * spring.settings.damping).coerceAtLeast(0.0) * spring.mass
+            if (twistStabilityDamp > 0.0) {
+                val relOmega = Vector3d(b?.angularVelocity ?: Vector3d()).sub(a?.angularVelocity ?: Vector3d())
+                val twistTorque = twistStabilityDamp * relOmega.dot(direction)
+                torqueA.fma(twistTorque, direction)
+                torqueB.fma(-twistTorque, direction)
+            }
             val limit = spring.mass * 120.0
             if (force.lengthSquared() > limit * limit) {
                 val scale = limit / force.length()

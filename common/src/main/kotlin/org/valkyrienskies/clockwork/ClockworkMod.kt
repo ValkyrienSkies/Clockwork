@@ -270,7 +270,7 @@ object ClockworkMod {
             GripPadController.tick(it.world, it.delta)
             GooBlockController.physicsTick(it.world, it.delta)
             AeronautContactTelemetry.tick(it.world)
-            SpringBendingController.tick(it.world)
+            SpringBendingController.tick(it.world, it.delta)
             val temp = mutableListOf<Pair<DimensionId, (PhysLevel, Double, () -> Unit) -> Unit>>()
             while (physTickOnce.isNotEmpty()) {
                 val (dimension, fn) = physTickOnce.poll() ?: continue
