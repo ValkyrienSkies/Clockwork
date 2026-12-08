@@ -84,7 +84,7 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
     @Volatile override lateinit var dimension: DimensionId
 
     var assembleNextTick = false
-    var isRunning = false
+    @Volatile var isRunning = false
         private set
 
     @Volatile var connectedShipId: ShipId = -1
@@ -94,8 +94,8 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
         private set
     @Volatile var jointID: Int = -1
         private set
-    private var jointCreationPending = false
-    private var jointCreationGeneration = 0L
+    @Volatile private var jointCreationPending = false
+    @Volatile private var jointCreationGeneration = 0L
 
     var modeBehaviour: ScrollOptionBehaviour<GimbalMode>? = null
     var maxAngleBehaviour: MaxAngleScrollValueBehaviour? = null
@@ -488,12 +488,10 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
     override fun read(tag: CompoundTag, clientPacket: Boolean) {
         super.read(tag, clientPacket)
         isRunning = tag.getBoolean(ClockworkConstants.Nbt.RUNNING)
-        if (tag.contains("connectedShip")) {
-            connectedShipId = tag.getLong("connectedShip")
-        }
+        connectedShipId = if (tag.contains("connectedShip")) tag.getLong("connectedShip") else -1L
         redstoneVecLocal = tag.getVector3d("RedstoneVec") ?: Vector3d()
 
-        if (tag.contains("JointID")) jointID = tag.getInt("JointID")
+        jointID = if (tag.contains("JointID")) tag.getInt("JointID") else -1
 
         if (tag.contains(ClockworkConstants.Nbt.ORIGINAL_DIRECTION)) {
             originalDirection = Direction.entries[tag.getInt(ClockworkConstants.Nbt.ORIGINAL_DIRECTION)]
@@ -591,6 +589,17 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
         if (level == null || level!!.isClientSide) return
         val level = level as ServerLevel
 
+        val hostShipId = level.getShipManagingPos(worldPosition)?.id
+        if ((isRunning || connectedShipId != -1L) &&
+            (connectedShipId == -1L ||
+                connectedShipId == hostShipId ||
+                level.shipObjectWorld.allShips.getById(connectedShipId) == null)
+        ) {
+            removeJointAndDuplicates(level)
+            resetState()
+            return
+        }
+
         if (jointID != -1 && joint == null) {
             joint = level.gtpa.getJointById(jointID)
             if (joint == null) {
@@ -599,6 +608,7 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
                 level.gtpa.removeMatchingJointsExcept(joint!!, jointID)
             }
         }
+        tryRestoreJointAfterLoad()
         if (jointID == -1 && joint != null && !jointCreationPending) {
             // Only try to make the joint if the other ship is loaded
             // (we know our ship is loaded... because we're ticking)
@@ -621,7 +631,6 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
 
 
         refreshFrequencySignalsFromNetwork()
-        tryRestoreJointAfterLoad()
         refreshKineticConnection()
         tryAssembleNextTick()
         if (isRunning) sendData()
@@ -634,7 +643,14 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
 
     private fun remakeJoint(serverLevel: ServerLevel) {
         if (joint != null) return
-        if (serverLevel.shipObjectWorld.allShips.getById(connectedShipId) == null) return
+        val hostShipId = serverLevel.getShipObjectManagingPos(worldPosition)?.id
+        if (connectedShipId == -1L ||
+            connectedShipId == hostShipId ||
+            serverLevel.shipObjectWorld.allShips.getById(connectedShipId) == null
+        ) {
+            resetState()
+            return
+        }
 
         val direction = originalDirection ?: blockState.getValue(BearingBlock.FACING)
         if (bearingAxisLocal.lengthSquared() < 1e-12) {
@@ -649,7 +665,7 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
         joint = VSD6Joint(
             shipId0 = connectedShipId,
             pose0 = VSJointPose(getSubJointAnchorLocal(), Quaterniond(neutralRelativeRotation).invert().mul(shipRot)),
-            shipId1 = serverLevel.getShipObjectManagingPos(worldPosition)?.id,
+            shipId1 = hostShipId,
             pose1 = VSJointPose(getOwnerJointAnchorLocal(), shipRot),
             compliance = 1e-100,
             motions = motions,
@@ -709,7 +725,7 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
         val (otherShipCenterPos, newOtherShip) = if (otherShip == null) {
             val selection: DenseBlockPosSet?
             try {
-                selection = collectGlued(level, attachPoint)
+                selection = collectGlued(level, attachPoint) { pos, _ -> pos != worldPosition }
                 selection?.remove(this.blockPos.x, this.blockPos.y, this.blockPos.z)
                 lastException = null
             } catch (e: AssemblyException) {
@@ -772,7 +788,8 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
         jointCreationPending = false
         val ids = linkedSetOf<Int>()
         if (jointID != -1) ids.add(jointID)
-        joint?.let { ids.addAll(serverLevel.gtpa.findMatchingJointIds(it)) }
+        val trackedJoint = joint ?: jointID.takeIf { it != -1 }?.let(serverLevel.gtpa::getJointById)
+        trackedJoint?.let { ids.addAll(serverLevel.gtpa.findMatchingJointIds(it)) }
         ids.forEach { serverLevel.gtpa.removeJoint(it) }
         joint = null
         jointID = -1
@@ -845,6 +862,14 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
         clearGimbalDebugSnapshot()
         sendData()
         updateGeneratedRotation()
+    }
+
+    override fun remove() {
+        val serverLevel = level as? ServerLevel
+        if (serverLevel != null) {
+            removeJointAndDuplicates(serverLevel)
+        }
+        super.remove()
     }
 
     override fun destroy() {

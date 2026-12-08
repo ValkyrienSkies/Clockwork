@@ -71,16 +71,26 @@ class GimbalBearingBlock(properties: Properties) : BearingBlock(properties), IBE
         }
 
         if (tag.contains("BearingPosSX")) {
+            val partnerId = tag.getLong("connectedShip")
+            val hostShipId = level.getShipManagingPos(pos)?.id ?: -1L
+            if (!tag.getBoolean(ClockworkConstants.Nbt.RUNNING) || partnerId == -1L) {
+                tag.putLong("connectedShip", -1L)
+                tag.putInt("JointID", -1)
+                tag.putBoolean(ClockworkConstants.Nbt.RUNNING, false)
+                tag.remove("AttachedBlock")
+                return tag
+            }
+
             val x = tag.getDouble("BearingPosSX")
             val y = tag.getDouble("BearingPosSY")
             val z = tag.getDouble("BearingPosSZ")
 
             var vectorPartner = Vector3d(x, y, z)
 
-            val partnerId = tag.getLong("connectedShip")
             val centerMigrate = centerPositions[partnerId]
-            if (centerMigrate == null || oldShipIdToNewId[partnerId] == null) {
-                tag.putLong("connectedShip", -1)
+            val newPartnerId = oldShipIdToNewId[partnerId]
+            if (centerMigrate == null || newPartnerId == null || newPartnerId == -1L || newPartnerId == hostShipId) {
+                tag.putLong("connectedShip", -1L)
                 tag.putInt("JointID", -1)
                 tag.putBoolean(ClockworkConstants.Nbt.RUNNING, false)
                 tag.remove("AttachedBlock")
@@ -97,7 +107,7 @@ class GimbalBearingBlock(properties: Properties) : BearingBlock(properties), IBE
                     .sub(centerMigrate.first).add(centerMigrate.second)
                 tag.putLong("AttachedBlock", BlockPos.containing(point.x, point.y, point.z).asLong())
             }
-            tag.putLong("connectedShip", oldShipIdToNewId[partnerId] ?: -1)
+            tag.putLong("connectedShip", newPartnerId)
 
             tag.putInt("JointID", oldJointIdToNewId[tag.getInt("JointID")] ?: -1)
             return tag
