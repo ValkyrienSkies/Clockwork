@@ -112,7 +112,7 @@ internal class SpiderGait {
             val lead = surface.cross(offset, Vector3d()).mul(turnRate).add(travel).mul(leadTime)
             if (lead.lengthSquared() > maxLead * maxLead) lead.normalize(maxLead)
             val point = Vector3d(rest).add(lead)
-            val row = if (cmd.throttle < 0 && cmd.target == null) -slot.row else slot.row
+            val row = if (cmd.throttle < 0 && cmd.moveTarget == null) -slot.row else slot.row
             val floor = if (descending && (row > 0 || row == 0 && floorAhead))
                 landingFloor(level, ship, point, center, up, moveDir, foot.hip, floorAhead, reach, scale) else null
             val candidate = if (floorProbe) probe(level, ship, Vector3d(point.x, center.y() + 0.5 * scale, point.z),

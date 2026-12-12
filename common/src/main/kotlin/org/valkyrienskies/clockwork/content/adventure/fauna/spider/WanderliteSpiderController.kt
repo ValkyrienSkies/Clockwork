@@ -20,13 +20,31 @@ import kotlin.random.Random
 
 @OptIn(PhysTickOnly::class, VsBeta::class)
 class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhysicsListener {
-    internal data class Command(val core: BlockPos, val facing: Direction, val alive: Int, val throttle: Int, val steer: Int,
-                                val tamed: Boolean, val sprinting: Boolean, val riderOnBack: Boolean, val target: Vec3?,
-                                val lookAt: Vec3?, val jump: Long, val bite: Long, val waterSurfaceY: Double)
+    internal data class Command(
+        val core: BlockPos,
+        val facing: Direction,
+        val alive: Int,
+        val throttle: Int,
+        val steer: Int,
+        val tamed: Boolean,
+        val sprinting: Boolean,
+        val riderOnBack: Boolean,
+        val moveTarget: Vec3?,
+        val moveFinal: Boolean,
+        val moveSpeedScale: Double,
+        val climbTarget: Boolean,
+        val prey: Vec3?,
+        val preyVisible: Boolean,
+        val lookAt: Vec3?,
+        val jump: Long,
+        val bite: Long,
+        val waterSurfaceY: Double,
+    )
     internal enum class Pounce { IDLE, WINDUP, LAUNCH }
     internal data class Pose(val feet: List<Vector3d>, val strain: Double, val collapsed: Boolean, val pounce: Pounce,
                              val speed: Double, val touchdowns: Long, val bucks: Long, val heaves: Long,
-                             val rodeo: Boolean, val swimming: Boolean, val paddling: Int)
+                             val rodeo: Boolean, val swimming: Boolean, val paddling: Int,
+                             val planted: Int, val climbing: Boolean)
 
     private data class Surface(val point: Vector3d, val normal: Vector3d)
 
@@ -106,20 +124,27 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
         updateCollapse(load, count, riderInput, dt, config.overloadCollapseSeconds)
         val pace = if (collapsed) 0.0 else (1.0 - 1.45 * (maxOf(load, strain) - 0.49).coerceIn(0.0, 0.55)) * count / 6.0
         val turnSpeed = config.turnSpeed * pace
-        val prey = cmd.target
-        val aim = prey ?: cmd.lookAt
-        val toTarget = if (aim != null) Vector3d(aim.x, aim.y, aim.z).sub(center) else Vector3d()
-        val distance = toTarget.length()
-        val tangentTarget = Vector3d(toTarget).fma(-toTarget.dot(normal), normal)
-        val error = angleAround(oldForward, tangentTarget, normal)
+        val moveTarget = cmd.moveTarget
+        val prey = cmd.prey
+        val aim = moveTarget ?: prey ?: cmd.lookAt
+        val toAim = if (aim != null) Vector3d(aim.x, aim.y, aim.z).sub(center) else Vector3d()
+        val tangentAim = Vector3d(toAim).fma(-toAim.dot(normal), normal)
+        val error = angleAround(oldForward, tangentAim, normal)
+        val toPrey = if (prey != null) Vector3d(prey.x, prey.y, prey.z).sub(center) else Vector3d()
+        val preyDistance = toPrey.length()
+        val tangentPrey = Vector3d(toPrey).fma(-toPrey.dot(normal), normal)
+        val preyError = angleAround(oldForward, tangentPrey, normal)
         val turn = when {
             righting || cmd.riderOnBack -> 0.0
-            prey != null -> (error * 3.0).coerceIn(-turnSpeed, turnSpeed)
-            aim != null && tangentTarget.length() > 0.5 * scale -> error.coerceIn(-0.35 * turnSpeed, 0.35 * turnSpeed)
+            moveTarget != null -> (error * 3.2).coerceIn(-turnSpeed, turnSpeed)
+            prey != null -> (preyError * 3.0).coerceIn(-turnSpeed, turnSpeed)
+            aim != null && tangentAim.length() > 0.5 * scale -> error.coerceIn(-0.35 * turnSpeed, 0.35 * turnSpeed)
             else -> cmd.steer * turnSpeed
         }
-        val throttle = if (prey == null) cmd.throttle.toDouble() else
-            cos(error).coerceAtLeast(0.0) * ((tangentTarget.length() - 0.67) / 1.7).coerceIn(0.0, 1.0)
+        val throttle = if (moveTarget == null) cmd.throttle.toDouble() else {
+            val approachFactor = if (cmd.moveFinal) ((tangentAim.length() - 0.67) / 1.7).coerceIn(0.0, 1.0) else 1.0
+            cos(error).coerceAtLeast(0.0) * approachFactor * cmd.moveSpeedScale
+        }
         val speed = when {
             !cmd.tamed -> config.walkSpeed
             cmd.sprinting -> config.tamedSprintSpeed
@@ -137,7 +162,8 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
         if (!moving || landing || cushioning) lead.zero()
         val moveDir = Vector3d(oldForward).mul(if (throttle < 0.0) -1.0 else 1.0)
         releaseTime = maxOf(0.0, releaseTime - dt)
-        val seekWall = !wallDetached && !collapsed && moving && !swimming && (abs(throttle) > 0.05 || prey != null && toTarget.y > scale)
+        val seekWall = !wallDetached && !collapsed && moving && !swimming &&
+            (abs(cmd.throttle) > 0 || cmd.climbTarget || prey != null && cmd.preyVisible && toPrey.y > scale)
         gait.update(physLevel, ship, cmd, center, up, moveDir, normal, lead, relativeVelocity, turn, load, swimming,
             seekWall, releaseTime > 0.0, wallDetached, config.tamedSprintSpeed * 1.15, scale, dt)
         val supports = gait.supports
@@ -190,12 +216,12 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
         if (rodeo && rodeoTime == 0.0) rodeoRest.set(center).sub(terrain.point)
         updateRodeo(rodeo, up.y > 0.85, dt)
         updatePounce(!ship.isStatic && !righting && !swimming && surface.y > 0.9 && up.y > 0.85 && !collapsed &&
-            balanced && count >= 3 && !cmd.tamed && !cmd.riderOnBack && prey != null && toTarget.y < 2.0 * scale,
-            planted, toTarget.x, toTarget.z, distance, error, dt)
+            balanced && count >= 3 && !cmd.tamed && !cmd.riderOnBack && prey != null && cmd.preyVisible && toPrey.y < 2.0 * scale,
+            planted, toPrey.x, toPrey.z, preyDistance, preyError, dt)
 
         val steep = (1.0 - surface.y.coerceIn(0.0, 1.0))
         var wantedHeight = (SpiderLeg.RIDE_HEIGHT - 0.56 * steep) * scale
-        if (prey != null && distance < 4.0 && surface.y > 0.9)
+        if (prey != null && cmd.preyVisible && preyDistance < 4.0 && surface.y > 0.9)
             wantedHeight = (prey.y - floorY).coerceIn(0.85 * scale, wantedHeight)
         if (pounce == Pounce.WINDUP) {
             wantedHeight -= 0.55 * scale
@@ -322,7 +348,7 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
         val recovering = !balanced && count >= 3 && load < 1.0
         if (!collapsed && !righting && !swimming && releaseTime <= 0.0 && !cushioning && (recovering || moving && !landing))
             gait.step(recovering, scale)
-        pose = Pose(gait.positions(), strain, collapsed, pounce, actualSpeed, gait.touchdowns, bucks, heaves, rodeo, swimming, paddling)
+        pose = Pose(gait.positions(), strain, collapsed, pounce, actualSpeed, gait.touchdowns, bucks, heaves, rodeo, swimming, paddling, planted, climbing)
     }
 
     // Hard landings brake straight up through the centre of mass; uneven foot lever arms would turn the shock into a flip.
