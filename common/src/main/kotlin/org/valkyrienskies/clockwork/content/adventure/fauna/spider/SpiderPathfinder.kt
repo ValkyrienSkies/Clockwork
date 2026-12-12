@@ -49,6 +49,10 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
     private var nextRepathTick = 0L
     private var lastTargetPos: Vec3? = null
     private var lastTargetId: Int = -1
+    private var lastTargetPlayer: Player? = null
+    private var lastSeenPreyPos: Vec3? = null
+    private var searchUntilTick = 0L
+    private var searchPathSet = false
     private var nextWanderTick = 0L
     private var wandering = false
     private var climbingPursuit = false
@@ -58,6 +62,10 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
         mob.spiderMoveControl.clear()
         lastTargetPos = null
         lastTargetId = -1
+        lastTargetPlayer = null
+        lastSeenPreyPos = null
+        searchUntilTick = 0L
+        searchPathSet = false
         wandering = false
         climbingPursuit = false
     }
@@ -87,13 +95,48 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
         val activelyClimbing = pose?.climbing == true
 
         if (prey != null && preyPos != null) {
-            wandering = false
+            if (wandering) {
+                // Immediately cancel any in-progress idle stroll so the old wander path cannot leak into a chase.
+                wandering = false
+                nav.stop()
+                mob.spiderMoveControl.clear()
+                lastTargetId = -1
+            }
+            // Keep pushing the wander cooldown out throughout a chase so wandering never fires right after aggro drops.
+            nextWanderTick = now + POST_CHASE_WANDER_MIN + world.random.nextInt(POST_CHASE_WANDER_RANGE)
+            lastTargetPlayer = prey
+            lastSeenPreyPos = preyPos
+            searchUntilTick = now + LAST_SEEN_MEMORY_TICKS
+            searchPathSet = false
             return tickHunt(now, center, prey, preyPos, activelyClimbing, scale)
         }
 
         climbingPursuit = false
         lastTargetPos = null
         lastTargetId = -1
+
+        // Only investigate last-known position if the player is still a valid survival target (escaped out of leash range).
+        val prevPlayer = lastTargetPlayer
+        if (prevPlayer != null && (!prevPlayer.isAlive || prevPlayer.isCreative || prevPlayer.isSpectator || prevPlayer.level() !== world)) {
+            lastTargetPlayer = null
+            lastSeenPreyPos = null
+            searchUntilTick = 0L
+            searchPathSet = false
+            if (!wandering) nav.stop()
+        }
+
+        val lastSeen = lastSeenPreyPos
+        if (lastSeen != null && now < searchUntilTick) {
+            nextWanderTick = maxOf(nextWanderTick, now + POST_CHASE_WANDER_MIN + world.random.nextInt(POST_CHASE_WANDER_RANGE))
+            return tickInvestigate(now, center, lastSeen, scale)
+        }
+        if (lastSeen != null) {
+            lastTargetPlayer = null
+            lastSeenPreyPos = null
+            searchUntilTick = 0L
+            searchPathSet = false
+            if (!wandering) nav.stop()
+        }
 
         if (!allowWander) {
             if (wandering || !nav.isDone) reset()
@@ -115,7 +158,7 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
         val targetMoved = lastTargetPos?.distanceToSqr(preyPos)?.let { it > 2.25 } ?: true
         val needRepath = targetChanged || nav.isStuck || (now >= nextRepathTick && (targetMoved || nav.isDone))
 
-        if (needRepath && !activelyClimbing) {
+        if (needRepath && !activelyClimbing && nav.canUpdatePath()) {
             lastTargetId = prey.id
             lastTargetPos = preyPos
             val dist = hypot(preyPos.x - center.x(), preyPos.z - center.z())
@@ -131,7 +174,8 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
                 nav.moveTo(path, 1.0)
                 climbingPursuit = !path.canReach() && shouldClimbTo(preyPos, scale)
             } else {
-                nav.stop()
+                // Keep following an existing unfinished chase path rather than wiping it on a transient repath miss.
+                if (targetChanged || nav.isDone || nav.isStuck) nav.stop()
                 climbingPursuit = shouldClimbTo(preyPos, scale)
             }
         }
@@ -171,6 +215,49 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
         return null
     }
 
+    private fun tickInvestigate(now: Long, center: Vector3dc, lastSeen: Vec3, scale: Double): Order? {
+        if (hypot(lastSeen.x - center.x(), lastSeen.z - center.z()) < 1.8 * scale) {
+            lastSeenPreyPos = null
+            searchUntilTick = 0L
+            searchPathSet = false
+            nav.stop()
+            return null
+        }
+
+        if (!searchPathSet && nav.canUpdatePath()) {
+            searchPathSet = true
+            if (nav.isDone || nav.isStuck) {
+                val path = nav.createPath(BlockPos.containing(lastSeen), 0)
+                if (path != null && path.nodeCount > 0) {
+                    nav.moveTo(path, 0.85)
+                } else {
+                    nav.stop()
+                }
+            }
+        }
+
+        mob.spiderMoveControl.clear()
+        nav.tick()
+        advanceCloseWaypoint(scale)
+
+        val path = nav.path
+        if (path != null && !path.isDone && !nav.isStuck) {
+            val wanted = mob.spiderMoveControl.wanted ?: path.getNextEntityPos(mob)
+            val finalNode = path.nextNodeIndex >= path.nodeCount - 1
+            val waypoint = Vec3(wanted.x, wanted.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, wanted.z)
+            return Order(waypoint, finalNode = finalNode, speedScale = 0.85, climbTarget = false)
+        }
+
+        // Reached the end of the search path or got stuck; stop searching and let the post-chase cooldown run.
+        if (now >= searchUntilTick || nav.isStuck || searchPathSet) {
+            lastSeenPreyPos = null
+            searchUntilTick = 0L
+            searchPathSet = false
+            nav.stop()
+        }
+        return null
+    }
+
     private fun tickWander(now: Long, center: Vector3dc, scale: Double): Order? {
         if (wandering) {
             mob.spiderMoveControl.clear()
@@ -180,7 +267,7 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
             if (path == null || path.isDone || nav.isStuck) {
                 wandering = false
                 nav.stop()
-                nextWanderTick = now + 70L + world.random.nextInt(110)
+                nextWanderTick = now + IDLE_WANDER_MIN + world.random.nextInt(IDLE_WANDER_RANGE)
                 return null
             }
             val wanted = mob.spiderMoveControl.wanted ?: path.getNextEntityPos(mob)
@@ -188,40 +275,40 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
             if (finalNode && hypot(wanted.x - center.x(), wanted.z - center.z()) < 1.15 * scale) {
                 wandering = false
                 nav.stop()
-                nextWanderTick = now + 70L + world.random.nextInt(110)
+                nextWanderTick = now + IDLE_WANDER_MIN + world.random.nextInt(IDLE_WANDER_RANGE)
                 return null
             }
             val waypoint = Vec3(wanted.x, wanted.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, wanted.z)
-            return Order(waypoint, finalNode = finalNode, speedScale = 0.48, climbTarget = false)
+            return Order(waypoint, finalNode = finalNode, speedScale = WANDER_SPEED_SCALE, climbTarget = false)
         }
 
         if (nextWanderTick == 0L) {
-            nextWanderTick = now + 40L + world.random.nextInt(80)
+            nextWanderTick = now + INITIAL_WANDER_MIN + world.random.nextInt(INITIAL_WANDER_RANGE)
             return null
         }
         if (now < nextWanderTick) return null
         if (!mob.onGround() && !mob.isInWater) {
-            nextWanderTick = now + 20L
+            nextWanderTick = now + 30L
             return null
         }
 
-        val destination = LandRandomPos.getPos(mob, 10, 5)
+        val destination = LandRandomPos.getPos(mob, 6, 3)
         if (destination != null) {
             val destPos = BlockPos.containing(destination)
             val path = nav.createPath(destPos, 0)
             if (path != null && path.nodeCount > 1 && path.canReach()) {
-                nav.moveTo(path, 0.48)
+                nav.moveTo(path, WANDER_SPEED_SCALE)
                 wandering = true
                 val next = path.getNextEntityPos(mob)
                 return Order(
                     Vec3(next.x, next.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, next.z),
                     finalNode = path.nodeCount <= 2,
-                    speedScale = 0.48,
+                    speedScale = WANDER_SPEED_SCALE,
                     climbTarget = false,
                 )
             }
         }
-        nextWanderTick = now + 60L + world.random.nextInt(90)
+        nextWanderTick = now + IDLE_WANDER_MIN + world.random.nextInt(IDLE_WANDER_RANGE)
         return null
     }
 
@@ -307,7 +394,7 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
         mob.setOnGround(grounded)
         mob.syncWaterState(swimming)
 
-        val followRange = maxOf(aggroRange + 8.0, 24.0)
+        val followRange = maxOf(aggroRange * 1.4 + 8.0, 28.0)
         mob.getAttribute(Attributes.FOLLOW_RANGE)?.baseValue = followRange
     }
 
@@ -368,10 +455,11 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
                 setCanOpenDoors(false)
                 setCanFloat(true)
             }
-            return SelfExcludingPathFinder(nodeEvaluator, maxVisitedNodes, ownShipId)
+            // PathNavigation calls createPathFinder before FOLLOW_RANGE is raised; give A* enough budget to detour around L-walls/buildings.
+            return SelfExcludingPathFinder(nodeEvaluator, maxOf(maxVisitedNodes, 1024), ownShipId)
         }
 
-        override fun canUpdatePath(): Boolean = mob.onGround() || mob.isInWater
+        public override fun canUpdatePath(): Boolean = mob.onGround() || mob.isInWater
     }
 
     private class SelfExcludingPathFinder(
@@ -414,9 +502,11 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
             noPhysics = true
             setNoAi(true)
             setMaxUpStep(1.25f)
+            getAttribute(Attributes.FOLLOW_RANGE)?.baseValue = 40.0
             spiderMoveControl = SpiderMoveControl(this)
             moveControl = spiderMoveControl
             spiderNavigation = SpiderNavigation(this, level, shipId)
+            spiderNavigation.setMaxVisitedNodesMultiplier(1.5f)
             navigation = spiderNavigation
             setPathfindingMalus(BlockPathTypes.LAVA, -1.0f)
             setPathfindingMalus(BlockPathTypes.DAMAGE_FIRE, -1.0f)
@@ -448,5 +538,16 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
         }
 
         fun makeSyncedBox(x: Double, y: Double, z: Double) = syncedDims.makeBoundingBox(x, y, z)
+    }
+
+    private companion object {
+        const val WANDER_SPEED_SCALE = 0.30
+        const val INITIAL_WANDER_MIN = 120L
+        const val INITIAL_WANDER_RANGE = 120
+        const val IDLE_WANDER_MIN = 160L
+        const val IDLE_WANDER_RANGE = 180
+        const val POST_CHASE_WANDER_MIN = 200L
+        const val POST_CHASE_WANDER_RANGE = 160
+        const val LAST_SEEN_MEMORY_TICKS = 90L
     }
 }

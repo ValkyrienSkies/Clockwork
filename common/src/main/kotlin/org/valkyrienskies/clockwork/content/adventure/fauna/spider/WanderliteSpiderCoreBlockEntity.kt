@@ -82,6 +82,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
     private var pathfinder: SpiderPathfinder? = null
     private var collapsed = false
     private var ownerUuid: UUID? = null
+    private var targetUuid: UUID? = null
     private var crippledFeedings = 0
     private var lastBite = 0L
     private var lastSnap = Long.MIN_VALUE
@@ -141,7 +142,10 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
                 player.hurtMarked = true
             }
         }
-        val huntTarget = if (tamed || riderOnBack) null else hunt(world, ship, center, facing, mask)
+        val huntTarget = if (tamed || riderOnBack) {
+            targetUuid = null
+            null
+        } else hunt(world, ship, center, facing, mask)
         val prey = huntTarget?.pos
         if (prey != null && !hadTarget) {
             sound(world, center, SoundEvents.SPIDER_AMBIENT, 0.9f, 0.8f)
@@ -381,9 +385,24 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
     private fun hunt(world: ServerLevel, ship: LoadedServerShip, center: Vector3d, facing: Direction, mask: Int): HuntTarget? {
         val origin = center.toMinecraft()
         val range = config.aggroRange
-        val player = world.getNearestPlayer(origin.x, origin.y, origin.z, range) {
-            it is Player && it.isAlive && !it.isSpectator && !it.isCreative
-        } ?: return null
+        if (range <= 0.0) {
+            targetUuid = null
+            return null
+        }
+        val leashRange = maxOf(range * 1.4, range + 6.0)
+        val valid: (Player) -> Boolean = { it.isAlive && !it.isSpectator && !it.isCreative }
+        val locked = targetUuid?.let { world.getPlayerByUUID(it) }?.takeIf {
+            valid(it) && it.distanceToSqr(origin.x, origin.y, origin.z) <= leashRange * leashRange
+        }
+        val closest = world.getNearestPlayer(origin.x, origin.y, origin.z, range) { it is Player && valid(it) }
+        val player = when {
+            locked == null -> closest
+            closest != null && closest !== locked &&
+                closest.distanceToSqr(origin.x, origin.y, origin.z) < locked.distanceToSqr(origin.x, origin.y, origin.z) * 0.4 -> closest
+            else -> locked
+        }
+        targetUuid = player?.uuid
+        if (player == null) return null
         val bounds = world.transformAabbToWorld(player.boundingBox)
         val target = bounds.center
         val local = SpiderLeg.center(blockPos).add(0.70 * facing.stepX, -0.12, 0.70 * facing.stepZ)
@@ -415,6 +434,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         val center = worldPoint(world)
         if (success) {
             ownerUuid = player.uuid
+            targetUuid = null
             world.setBlockAndUpdate(blockPos, blockState.setValue(WanderliteSpiderCoreBlock.TAMED, true))
             pathfinder?.reset()
             controller?.let {
@@ -474,6 +494,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         }
         controller = null
         attachedShip = null
+        targetUuid = null
         pathfinder?.reset()
         pathfinder = null
         previousPose = null
