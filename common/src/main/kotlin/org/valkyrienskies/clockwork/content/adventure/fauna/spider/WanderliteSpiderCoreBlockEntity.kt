@@ -74,9 +74,12 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
             return hurtUntil.putIfAbsent(key, tick + if (explosion) 1L else 5L) == null
         }
     }
+    private data class HuntTarget(val player: Player, val pos: Vec3, val visible: Boolean)
+
     private val legs = Array(SpiderLeg.entries.size) { Leg(config.legMaxHealth.toFloat()) }
     private var attachedShip: LoadedServerShip? = null
     private var controller: WanderliteSpiderController? = null
+    private var pathfinder: SpiderPathfinder? = null
     private var collapsed = false
     private var ownerUuid: UUID? = null
     private var crippledFeedings = 0
@@ -109,6 +112,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
             if (ship != null) {
                 controller = ship.getAttachment(WanderliteSpiderController::class.java)
                     ?: WanderliteSpiderController(collapsed).also { ship.setAttachment(it) }
+                pathfinder = SpiderPathfinder(world, ship.id)
             }
         }
         val control = controller ?: return
@@ -137,17 +141,33 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
                 player.hurtMarked = true
             }
         }
-        val prey = if (tamed || riderOnBack) null else hunt(world, ship, center, facing, mask)
+        val huntTarget = if (tamed || riderOnBack) null else hunt(world, ship, center, facing, mask)
+        val prey = huntTarget?.pos
         if (prey != null && !hadTarget) {
             sound(world, center, SoundEvents.SPIDER_AMBIENT, 0.9f, 0.8f)
             sound(world, center, SoundEvents.AMETHYST_BLOCK_RESONATE, 0.6f, 0.78f)
         }
         hadTarget = prey != null
         val driver = seat?.takeIf { it.isVehicle && !it.isRemoved }
-        val idle = prey == null && driver == null && onDeck.isEmpty()
+        val water = waterSurface(world, center, ship.kinematics.scaling.x())
+        val forward = ship.kinematics.rotation.transform(Vector3d(facing.stepX.toDouble(), 0.0, facing.stepZ.toDouble()))
+        val canPathfind = driver == null && !riderOnBack && !collapsed && Integer.bitCount(mask) >= 3 && !tamed
+        val navOrder = pathfinder?.tick(
+            ship = ship,
+            corePos = blockPos,
+            center = center,
+            forward = forward,
+            pose = pose,
+            waterSurfaceY = water,
+            aggroRange = config.aggroRange,
+            prey = huntTarget?.player,
+            preyPos = prey,
+            canMove = canPathfind,
+            allowWander = !tamed && onDeck.isEmpty(),
+        )
+        val idle = prey == null && navOrder == null && driver == null && onDeck.isEmpty()
         val interest = if (idle) idleLook(world, center, tamed, ship.id) else null
         updateSounds(world, center, tamed, idle, pose)
-        val water = waterSurface(world, center, ship.kinematics.scaling.x())
         if (pose?.swimming == true && water.isFinite() && world.gameTime % 4 == 0L) {
             val slot = SpiderLeg.entries[(world.gameTime / 4 % legs.size).toInt()]
             if (slot.alive(mask and pose.paddling)) {
@@ -157,8 +177,26 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
                 if (world.gameTime % 32 == 0L) sound(world, center, SoundEvents.GENERIC_SWIM, 0.3f, 0.9f)
             }
         }
-        control.command = WanderliteSpiderController.Command(blockPos, facing, mask, driver?.forward ?: 0,
-            driver?.steer ?: 0, tamed, driver?.sprinting == true, riderOnBack, prey, interest, driver?.jump ?: 0L, lastBite, water)
+        control.command = WanderliteSpiderController.Command(
+            core = blockPos,
+            facing = facing,
+            alive = mask,
+            throttle = driver?.forward ?: 0,
+            steer = driver?.steer ?: 0,
+            tamed = tamed,
+            sprinting = driver?.sprinting == true,
+            riderOnBack = riderOnBack,
+            moveTarget = navOrder?.waypoint,
+            moveFinal = navOrder?.finalNode ?: true,
+            moveSpeedScale = navOrder?.speedScale ?: 1.0,
+            climbTarget = navOrder?.climbTarget ?: false,
+            prey = prey,
+            preyVisible = huntTarget?.visible ?: false,
+            lookAt = interest,
+            jump = driver?.jump ?: 0L,
+            bite = lastBite,
+            waterSurfaceY = water,
+        )
     }
 
     private fun waterSurface(world: ServerLevel, center: Vector3d, scale: Double): Double {
@@ -340,7 +378,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         return true
     }
 
-    private fun hunt(world: ServerLevel, ship: LoadedServerShip, center: Vector3d, facing: Direction, mask: Int): Vec3? {
+    private fun hunt(world: ServerLevel, ship: LoadedServerShip, center: Vector3d, facing: Direction, mask: Int): HuntTarget? {
         val origin = center.toMinecraft()
         val range = config.aggroRange
         val player = world.getNearestPlayer(origin.x, origin.y, origin.z, range) {
@@ -350,12 +388,12 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         val target = bounds.center
         val local = SpiderLeg.center(blockPos).add(0.70 * facing.stepX, -0.12, 0.70 * facing.stepZ)
         val mouth = ship.shipToWorld.transformPosition(local).toMinecraft()
+        val nearest = Vec3(mouth.x.coerceIn(bounds.minX, bounds.maxX), mouth.y.coerceIn(bounds.minY, bounds.maxY), mouth.z.coerceIn(bounds.minZ, bounds.maxZ))
+        val visible = world.clipIncludeShips(ClipContext(mouth, nearest, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player)).type == HitResult.Type.MISS
         val weak = collapsed || Integer.bitCount(mask) <= 2
         val reach = (if (weak) 0.32 else 0.65) * ship.kinematics.scaling.x()
         if (bounds.distanceToSqr(mouth) > reach * reach || (lastBite != 0L && world.gameTime - lastBite < 24) ||
-            target.subtract(origin).dot(mouth.subtract(origin)) <= 0.0) return target
-        val nearest = Vec3(mouth.x.coerceIn(bounds.minX, bounds.maxX), mouth.y.coerceIn(bounds.minY, bounds.maxY), mouth.z.coerceIn(bounds.minZ, bounds.maxZ))
-        if (world.clipIncludeShips(ClipContext(mouth, nearest, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player)).type != HitResult.Type.MISS) return target
+            target.subtract(origin).dot(mouth.subtract(origin)) <= 0.0 || !visible) return HuntTarget(player, target, visible)
         lastBite = world.gameTime
         biteTicks = 8
         sendData()
@@ -365,7 +403,7 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
             player.hurtMarked = true
         }
         world.playSound(null, mouth.x, mouth.y, mouth.z, SoundEvents.FOX_BITE, SoundSource.HOSTILE, 0.95f, 0.7f)
-        return target
+        return HuntTarget(player, target, true)
     }
 
     internal fun feed(player: Player, stack: ItemStack) {
@@ -378,7 +416,10 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         if (success) {
             ownerUuid = player.uuid
             world.setBlockAndUpdate(blockPos, blockState.setValue(WanderliteSpiderCoreBlock.TAMED, true))
-            controller?.let { it.command = it.command?.copy(tamed = true, target = null, riderOnBack = false) }
+            pathfinder?.reset()
+            controller?.let {
+                it.command = it.command?.copy(tamed = true, moveTarget = null, climbTarget = false, prey = null, preyVisible = false, riderOnBack = false)
+            }
             world.playSound(null, center.x, center.y, center.z, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.NEUTRAL, 1f, 1.3f)
         }
         world.sendParticles(if (success) ParticleTypes.HEART else ParticleTypes.ELECTRIC_SPARK,
@@ -433,6 +474,8 @@ class WanderliteSpiderCoreBlockEntity(type: BlockEntityType<WanderliteSpiderCore
         }
         controller = null
         attachedShip = null
+        pathfinder?.reset()
+        pathfinder = null
         previousPose = null
         hadTarget = false
         for (leg in legs) {
