@@ -759,6 +759,7 @@
   "vs_clockwork.smart_valve.function": "Regulates rear inlet gas to the target outlet pressure.",
   "vs_clockwork.smart_gas_pump.function": "Uses rotation to pressurize the outlet up to the setpoint.",
   "vs_clockwork.ozonite_generator.function": "Draws in ambient air from the rear and uses rotation and Lapis Lazuli to produce Ozonite. Right-click with Lapis Lazuli to load it.",
+  "vs_clockwork.ozonite_generator.condition": "Requires ambient air at the rear and Lapis Lazuli.",
   "vs_clockwork.ozonite_generator.lapis": "Lapis Lazuli: %s",
   "vs_clockwork.air_intake.function": "Mount with the grille facing the direction of travel and connect a gas duct to the rear.",
   "vs_clockwork.air_intake.condition": "Unobstructed and moving grille-first through air.",

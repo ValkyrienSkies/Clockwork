@@ -125,7 +125,7 @@ class PumpDuctBlock(properties: Properties, val mode: Mode = Mode.PUMP) :
     override fun getProductionStats() = if (mode == Mode.OZONITE) mapOf(
         ClockworkGasses.OZONITE.resourceLocation to ProductionInfo(
             ProductionMethod.RPM, ProductionType.CONDITIONAL,
-            Component.translatable("vs_clockwork.ozonite_generator.function")
+            Component.translatable("vs_clockwork.ozonite_generator.condition")
         )
     ) else emptyMap()
 
@@ -174,11 +174,11 @@ class PumpDuctBlock(properties: Properties, val mode: Mode = Mode.PUMP) :
     }
 
     override fun getMaximumPressure(): Double {
-        return 0.0
+        return if (mode == Mode.PUMP) 16375049.0 else GasTransfer.MAX_PRESSURE
     }
 
     override fun getMaximumTemperature(): Double {
-        return 0.0
+        return if (mode == Mode.PUMP) 1478.0 else GasTransfer.MAX_TEMPERATURE
     }
 
     override fun getAdditionalInfoLines(): List<Component> {
