@@ -1,6 +1,7 @@
 package org.valkyrienskies.clockwork.content.adventure.fauna.spider
 
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.tags.FluidTags
 import net.minecraft.util.Mth
@@ -16,6 +17,7 @@ import net.minecraft.world.entity.ai.util.LandRandomPos
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.PathNavigationRegion
+import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.pathfinder.BlockPathTypes
 import net.minecraft.world.level.pathfinder.Path
 import net.minecraft.world.level.pathfinder.PathFinder
@@ -26,7 +28,9 @@ import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.pathfinding.PathPerFrameRegistry
+import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.hypot
 
@@ -155,7 +159,7 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
         scale: Double,
     ): Order? {
         val targetChanged = prey.id != lastTargetId
-        val targetMoved = lastTargetPos?.distanceToSqr(preyPos)?.let { it > 2.25 } ?: true
+        val targetMoved = lastTargetPos?.distanceToSqr(preyPos)?.let { it > 4.0 } ?: true
         val needRepath = targetChanged || nav.isStuck || (now >= nextRepathTick && (targetMoved || nav.isDone))
 
         if (needRepath && !activelyClimbing && nav.canUpdatePath()) {
@@ -163,15 +167,16 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
             lastTargetPos = preyPos
             val dist = hypot(preyPos.x - center.x(), preyPos.z - center.z())
             val interval = when {
-                dist < 6.0 -> 6L
-                dist < 14.0 -> 10L
-                else -> 16L
+                dist < 6.0 -> 8L
+                dist < 14.0 -> 14L
+                else -> 20L
             }
             nextRepathTick = now + interval
 
             val path = nav.createPath(prey, 0)
             if (path != null && path.nodeCount > 0) {
                 nav.moveTo(path, 1.0)
+                advancePath(path, scale)
                 climbingPursuit = !path.canReach() && shouldClimbTo(preyPos, scale)
             } else {
                 // Keep following an existing unfinished chase path rather than wiping it on a transient repath miss.
@@ -187,20 +192,22 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
 
         mob.spiderMoveControl.clear()
         nav.tick()
-        advanceCloseWaypoint(scale)
 
         val path = nav.path
         if (path != null && !path.isDone) {
-            val wanted = mob.spiderMoveControl.wanted ?: path.getNextEntityPos(mob)
-            val finalNode = path.nextNodeIndex >= path.nodeCount - 1
-            // If we reached the end of an unreachable partial path near a cliff/wall, hand off to wall-climbing.
-            if (finalNode && !path.canReach() && climbingPursuit &&
-                hypot(wanted.x - center.x(), wanted.z - center.z()) < 1.8 * scale
-            ) {
-                return Order(preyPos, finalNode = true, speedScale = 1.0, climbTarget = true)
+            advancePath(path, scale)
+            if (!path.isDone) {
+                val endNode = path.getEntityPosAtNode(mob, path.nodeCount - 1)
+                if (!path.canReach() && climbingPursuit &&
+                    hypot(endNode.x - center.x(), endNode.z - center.z()) < 2.0 * scale
+                ) {
+                    return Order(preyPos, finalNode = true, speedScale = 1.0, climbTarget = true)
+                }
+                val directGoal = if (path.canReach()) Vec3(preyPos.x, prey.y, preyPos.z) else null
+                val (steer, finalNode) = steerPoint(path, directGoal, scale)
+                val waypoint = Vec3(steer.x, steer.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, steer.z)
+                return Order(waypoint, finalNode = finalNode, speedScale = 1.0, climbTarget = false)
             }
-            val waypoint = Vec3(wanted.x, wanted.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, wanted.z)
-            return Order(waypoint, finalNode = finalNode, speedScale = 1.0, climbTarget = false)
         }
 
         // Ground path finished or unreachable: climb if elevated, or close in directly if right next to prey and hazard-free.
@@ -208,7 +215,7 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
             return Order(preyPos, finalNode = true, speedScale = 1.0, climbTarget = true)
         }
         val horizDist = hypot(preyPos.x - center.x(), preyPos.z - center.z())
-        if (horizDist < 2.8 * scale && kotlin.math.abs(preyPos.y - center.y()) < 2.2 * scale && !hasLavaAhead(preyPos)) {
+        if (horizDist < 2.8 * scale && abs(preyPos.y - center.y()) < 2.2 * scale && !hasLavaAhead(preyPos)) {
             return Order(preyPos, finalNode = true, speedScale = 1.0, climbTarget = false)
         }
         // Unreachable at same elevation (e.g. across a lava moat or sealed wall): hold position safely while facing prey.
@@ -230,6 +237,7 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
                 val path = nav.createPath(BlockPos.containing(lastSeen), 0)
                 if (path != null && path.nodeCount > 0) {
                     nav.moveTo(path, 0.85)
+                    advancePath(path, scale)
                 } else {
                     nav.stop()
                 }
@@ -238,14 +246,15 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
 
         mob.spiderMoveControl.clear()
         nav.tick()
-        advanceCloseWaypoint(scale)
 
         val path = nav.path
         if (path != null && !path.isDone && !nav.isStuck) {
-            val wanted = mob.spiderMoveControl.wanted ?: path.getNextEntityPos(mob)
-            val finalNode = path.nextNodeIndex >= path.nodeCount - 1
-            val waypoint = Vec3(wanted.x, wanted.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, wanted.z)
-            return Order(waypoint, finalNode = finalNode, speedScale = 0.85, climbTarget = false)
+            advancePath(path, scale)
+            if (!path.isDone) {
+                val (steer, finalNode) = steerPoint(path, null, scale)
+                val waypoint = Vec3(steer.x, steer.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, steer.z)
+                return Order(waypoint, finalNode = finalNode, speedScale = 0.85, climbTarget = false)
+            }
         }
 
         // Reached the end of the search path or got stuck; stop searching and let the post-chase cooldown run.
@@ -262,7 +271,6 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
         if (wandering) {
             mob.spiderMoveControl.clear()
             nav.tick()
-            advanceCloseWaypoint(scale)
             val path = nav.path
             if (path == null || path.isDone || nav.isStuck) {
                 wandering = false
@@ -270,15 +278,22 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
                 nextWanderTick = now + IDLE_WANDER_MIN + world.random.nextInt(IDLE_WANDER_RANGE)
                 return null
             }
-            val wanted = mob.spiderMoveControl.wanted ?: path.getNextEntityPos(mob)
-            val finalNode = path.nextNodeIndex >= path.nodeCount - 1
-            if (finalNode && hypot(wanted.x - center.x(), wanted.z - center.z()) < 1.15 * scale) {
+            advancePath(path, scale)
+            if (path.isDone) {
                 wandering = false
                 nav.stop()
                 nextWanderTick = now + IDLE_WANDER_MIN + world.random.nextInt(IDLE_WANDER_RANGE)
                 return null
             }
-            val waypoint = Vec3(wanted.x, wanted.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, wanted.z)
+            val end = path.getEntityPosAtNode(mob, path.nodeCount - 1)
+            if (hypot(end.x - center.x(), end.z - center.z()) < 1.25 * scale) {
+                wandering = false
+                nav.stop()
+                nextWanderTick = now + IDLE_WANDER_MIN + world.random.nextInt(IDLE_WANDER_RANGE)
+                return null
+            }
+            val (steer, finalNode) = steerPoint(path, null, scale)
+            val waypoint = Vec3(steer.x, steer.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, steer.z)
             return Order(waypoint, finalNode = finalNode, speedScale = WANDER_SPEED_SCALE, climbTarget = false)
         }
 
@@ -298,11 +313,12 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
             val path = nav.createPath(destPos, 0)
             if (path != null && path.nodeCount > 1 && path.canReach()) {
                 nav.moveTo(path, WANDER_SPEED_SCALE)
+                advancePath(path, scale)
                 wandering = true
-                val next = path.getNextEntityPos(mob)
+                val (steer, finalNode) = steerPoint(path, null, scale)
                 return Order(
-                    Vec3(next.x, next.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, next.z),
-                    finalNode = path.nodeCount <= 2,
+                    Vec3(steer.x, steer.y + SpiderLeg.RIDE_HEIGHT * scale * 0.5, steer.z),
+                    finalNode = finalNode,
                     speedScale = WANDER_SPEED_SCALE,
                     climbTarget = false,
                 )
@@ -338,21 +354,152 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
         return false
     }
 
-    private fun advanceCloseWaypoint(scale: Double) {
-        val path = nav.path ?: return
+    private fun advancePath(path: Path, scale: Double) {
         if (path.isDone) return
-        val radius = maxOf(nav.maxDistanceToWaypoint.toDouble(), 1.15 * scale)
+        // Always skip node 0 (the snapped start grid cell) so repathing never twitches sideways.
+        if (path.nextNodeIndex == 0 && path.nodeCount > 1) path.advance()
+        val radius = maxOf(nav.maxDistanceToWaypoint.toDouble(), 1.35 * scale)
         while (!path.isDone && path.nextNodeIndex < path.nodeCount - 1) {
-            val node = path.getNextEntityPos(mob)
-            val horiz = hypot(node.x - mob.x, node.z - mob.z)
-            val dy = kotlin.math.abs(node.y - mob.y)
-            if (horiz <= radius && dy <= 1.8 * scale) {
+            val cur = path.getNextEntityPos(mob)
+            val dx = cur.x - mob.x
+            val dz = cur.z - mob.z
+            val dy = abs(cur.y - mob.y)
+            val dist = hypot(dx, dz)
+            if (dist <= radius && dy <= 1.8 * scale) {
                 path.advance()
+                continue
+            }
+            // Also advance if the spider has already moved past cur along the segment cur -> next.
+            val next = path.getEntityPosAtNode(mob, path.nextNodeIndex + 1)
+            val segX = next.x - cur.x
+            val segZ = next.z - cur.z
+            val segLenSq = segX * segX + segZ * segZ
+            if (segLenSq > 0.01 && dy <= 1.8 * scale) {
+                val dot = (-dx) * segX + (-dz) * segZ
+                val nextDist = hypot(next.x - mob.x, next.z - mob.z)
+                if (dot > 0.0 && nextDist < dist && dist < 2.8 * scale) {
+                    path.advance()
+                    continue
+                }
+            }
+            break
+        }
+    }
+
+    /**
+     * Pulls the A* grid staircase taut: steers straight at the furthest node (or directly at the goal)
+     * that has an unobstructed, hazard-free straight corridor from the spider's current position.
+     */
+    private fun steerPoint(path: Path, directGoal: Vec3?, scale: Double): Pair<Vec3, Boolean> {
+        val startIdx = path.nextNodeIndex.coerceIn(0, path.nodeCount - 1)
+        if (directGoal != null && path.canReach()) {
+            val directDist = hypot(directGoal.x - mob.x, directGoal.z - mob.z)
+            if (directDist <= 16.0 * scale && isWalkableCorridor(mob.x, mob.y, mob.z, directGoal.x, directGoal.y, directGoal.z, scale)) {
+                return directGoal to true
+            }
+        }
+        var bestIdx = startIdx
+        val maxIdx = minOf(path.nodeCount - 1, startIdx + 12)
+        for (k in (startIdx + 1)..maxIdx) {
+            val candidate = path.getEntityPosAtNode(mob, k)
+            if (hypot(candidate.x - mob.x, candidate.z - mob.z) > 10.5 * scale) break
+            if (isWalkableCorridor(mob.x, mob.y, mob.z, candidate.x, candidate.y, candidate.z, scale)) {
+                bestIdx = k
             } else {
                 break
             }
         }
+        val target = path.getEntityPosAtNode(mob, bestIdx)
+        return target to (bestIdx >= path.nodeCount - 1)
     }
+
+    private fun isWalkableCorridor(
+        x0: Double, y0: Double, z0: Double,
+        x1: Double, y1: Double, z1: Double,
+        scale: Double,
+    ): Boolean {
+        val dx = x1 - x0
+        val dz = z1 - z0
+        val horiz = hypot(dx, dz)
+        if (horiz < 0.25) return abs(y1 - y0) <= 1.5 * scale
+        val nx = dx / horiz
+        val nz = dz / horiz
+        val px = -nz
+        val pz = nx
+        val halfWidth = (mob.bbWidth * 0.45).coerceIn(0.55, 1.25)
+        val bodyHeight = mob.bbHeight.toDouble().coerceIn(1.5, 5.0)
+        val steps = ceil(horiz / 0.65).toInt().coerceIn(1, 28)
+        val probe = BlockPos.MutableBlockPos()
+        var floorY = y0
+
+        for (i in 1..steps) {
+            val t = i.toDouble() / steps
+            val sx = x0 + dx * t
+            val sz = z0 + dz * t
+
+            // Sample center floor level within step-up (+1.25) and safe step-down (-2.2) of current floor.
+            val groundY = sampleCorridorFloor(sx, floorY, sz, probe) ?: return false
+            if (groundY - floorY > 1.25 * scale) return false
+
+            // Check hazards and solid body clearance across center + left/right wings so corners & lava edges aren't clipped.
+            for (side in -1..1) {
+                val wx = sx + px * halfWidth * side
+                val wz = sz + pz * halfWidth * side
+                val wingFloorY = if (side == 0) groundY else (sampleCorridorFloor(wx, groundY, wz, probe) ?: return false)
+                if (wingFloorY - floorY > 1.25 * scale) return false
+                if (isHazardColumn(wx, wingFloorY, wz, probe)) return false
+                // Check body clearance above this column's floor (from above step height up to superstructure top).
+                var h = 0.45 * scale
+                while (h < bodyHeight - 0.1) {
+                    probe.set(floor(wx).toInt(), floor(wingFloorY + h).toInt(), floor(wz).toInt())
+                    val state = world.getBlockState(probe)
+                    if (!state.getCollisionShape(world, probe).isEmpty) return false
+                    if (isHazardBlock(state)) return false
+                    h += 0.85
+                }
+            }
+            floorY = groundY
+        }
+        return abs(floorY - y1) <= 2.2 * scale
+    }
+
+    private fun sampleCorridorFloor(x: Double, refY: Double, z: Double, probe: BlockPos.MutableBlockPos): Double? {
+        val bx = floor(x).toInt()
+        val bz = floor(z).toInt()
+        val top = floor(refY + 1.25).toInt().coerceAtMost(world.maxBuildHeight - 1)
+        val bottom = floor(refY - 2.4).toInt().coerceAtLeast(world.minBuildHeight)
+        for (y in top downTo bottom) {
+            probe.set(bx, y, bz)
+            val fluid = world.getFluidState(probe)
+            if (fluid.`is`(FluidTags.LAVA)) return null
+            if (fluid.`is`(FluidTags.WATER)) return y + fluid.getHeight(world, probe).toDouble()
+            val state = world.getBlockState(probe)
+            if (isHazardBlock(state)) return null
+            val shape = state.getCollisionShape(world, probe)
+            if (!shape.isEmpty) {
+                return y + shape.max(Direction.Axis.Y)
+            }
+        }
+        return null
+    }
+
+    private fun isHazardColumn(x: Double, floorY: Double, z: Double, probe: BlockPos.MutableBlockPos): Boolean {
+        val bx = floor(x).toInt()
+        val bz = floor(z).toInt()
+        val top = floor(floorY + 1.0).toInt().coerceAtMost(world.maxBuildHeight - 1)
+        val bottom = floor(floorY - 1.5).toInt().coerceAtLeast(world.minBuildHeight)
+        for (y in top downTo bottom) {
+            probe.set(bx, y, bz)
+            if (world.getFluidState(probe).`is`(FluidTags.LAVA)) return true
+            if (isHazardBlock(world.getBlockState(probe))) return true
+        }
+        return false
+    }
+
+    private fun isHazardBlock(state: net.minecraft.world.level.block.state.BlockState): Boolean =
+        state.`is`(Blocks.FIRE) || state.`is`(Blocks.SOUL_FIRE) || state.`is`(Blocks.MAGMA_BLOCK) ||
+            state.`is`(Blocks.CACTUS) || state.`is`(Blocks.CAMPFIRE) || state.`is`(Blocks.SOUL_CAMPFIRE) ||
+            state.`is`(Blocks.SWEET_BERRY_BUSH) || state.`is`(Blocks.WITHER_ROSE)
 
     private fun syncMob(
         ship: LoadedServerShip,
@@ -510,7 +657,7 @@ internal class SpiderPathfinder(private val world: ServerLevel, private val ship
             navigation = spiderNavigation
             setPathfindingMalus(BlockPathTypes.LAVA, -1.0f)
             setPathfindingMalus(BlockPathTypes.DAMAGE_FIRE, -1.0f)
-            setPathfindingMalus(BlockPathTypes.DANGER_FIRE, 12.0f)
+            setPathfindingMalus(BlockPathTypes.DANGER_FIRE, 4.0f)
             setPathfindingMalus(BlockPathTypes.WATER, 4.0f)
             setPathfindingMalus(BlockPathTypes.WATER_BORDER, 2.0f)
             setPathfindingMalus(BlockPathTypes.DAMAGE_OTHER, 8.0f)

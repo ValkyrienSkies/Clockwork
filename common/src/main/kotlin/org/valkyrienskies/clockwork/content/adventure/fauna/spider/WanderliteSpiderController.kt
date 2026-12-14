@@ -142,8 +142,9 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
             else -> cmd.steer * turnSpeed
         }
         val throttle = if (moveTarget == null) cmd.throttle.toDouble() else {
-            val approachFactor = if (cmd.moveFinal) ((tangentAim.length() - 0.67) / 1.7).coerceIn(0.0, 1.0) else 1.0
-            cos(error).coerceAtLeast(0.0) * approachFactor * cmd.moveSpeedScale
+            val approachFactor = if (cmd.moveFinal) ((tangentAim.length() - 0.67) / if (prey != null) 0.85 else 1.5).coerceIn(0.0, 1.0) else 1.0
+            val align = ((cos(error) + 0.25) / 1.25).coerceIn(0.0, 1.0)
+            align * approachFactor * cmd.moveSpeedScale
         }
         val speed = when {
             !cmd.tamed -> config.walkSpeed
@@ -216,7 +217,8 @@ class WanderliteSpiderController(initiallyCollapsed: Boolean = false) : ShipPhys
         if (rodeo && rodeoTime == 0.0) rodeoRest.set(center).sub(terrain.point)
         updateRodeo(rodeo, up.y > 0.85, dt)
         updatePounce(!ship.isStatic && !righting && !swimming && surface.y > 0.9 && up.y > 0.85 && !collapsed &&
-            balanced && count >= 3 && !cmd.tamed && !cmd.riderOnBack && prey != null && cmd.preyVisible && toPrey.y < 2.0 * scale,
+            balanced && count >= 3 && !cmd.tamed && !cmd.riderOnBack && prey != null && cmd.preyVisible &&
+            cmd.moveFinal && !cmd.climbTarget && toPrey.y < 2.0 * scale,
             planted, toPrey.x, toPrey.z, preyDistance, preyError, dt)
 
         val steep = (1.0 - surface.y.coerceIn(0.0, 1.0))
