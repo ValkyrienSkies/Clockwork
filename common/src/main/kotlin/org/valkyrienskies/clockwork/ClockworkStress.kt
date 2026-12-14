@@ -1,6 +1,6 @@
 package org.valkyrienskies.clockwork
 
-import com.simibubi.create.Create
+import com.simibubi.create.api.stress.BlockStressValues
 import com.tterrag.registrate.builders.BlockBuilder
 import com.tterrag.registrate.util.nullness.NonNullUnaryOperator
 import it.unimi.dsi.fastutil.objects.Object2DoubleMap
@@ -82,8 +82,11 @@ class ClockworkStress : ConfigBase() {
         fun <B : Block, P> setImpact(value: Double): NonNullUnaryOperator<BlockBuilder<B, P>> {
             return NonNullUnaryOperator { builder: BlockBuilder<B, P> ->
                 assertFromClockwork(builder)
-                val id = Create.asResource(builder.getName())
+                val id = ClockworkMod.asResource(builder.getName())
                 DEFAULT_IMPACTS.put(id, value)
+                builder.onRegister { block ->
+                    BlockStressValues.IMPACTS.register(block, DoubleSupplier { value })
+                }
                 builder
             }
         }
@@ -91,8 +94,11 @@ class ClockworkStress : ConfigBase() {
         fun <B : Block, P> setCapacity(value: Double): NonNullUnaryOperator<BlockBuilder<B, P>> {
             return NonNullUnaryOperator { builder: BlockBuilder<B, P> ->
                 assertFromClockwork(builder)
-                val id = Create.asResource(builder.getName())
+                val id = ClockworkMod.asResource(builder.getName())
                 DEFAULT_CAPACITIES.put(id, value)
+                builder.onRegister { block ->
+                    BlockStressValues.CAPACITIES.register(block, DoubleSupplier { value })
+                }
                 builder
             }
         }

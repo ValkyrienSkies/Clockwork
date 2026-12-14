@@ -354,6 +354,7 @@ object ClockworkBlocks {
         .properties {
             it.noOcclusion()
         }
+        .transform(ClockworkStress.setImpact(16.0))
         .transform(axeOrPickaxe())
         .addLayer { Supplier { RenderType.cutout() } }
         .tag(AllTags.AllBlockTags.SAFE_NBT.tag)
@@ -373,6 +374,7 @@ object ClockworkBlocks {
         )
     }
         .initialProperties { SharedProperties.stone() }
+        .transform(ClockworkStress.setImpact(4.0))
         .transform(axeOrPickaxe())
         .addLayer { Supplier { RenderType.cutout() } }
         .tag(AllTags.AllBlockTags.SAFE_NBT.tag)
