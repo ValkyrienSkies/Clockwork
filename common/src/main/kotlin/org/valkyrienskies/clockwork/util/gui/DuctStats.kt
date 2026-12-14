@@ -33,9 +33,11 @@ abstract class DuctStats(val block: Block) : TooltipModifier {
 
                 list += Component.translatable("vs_clockwork.duct_stats.internal_volume").append(" $internalVolume m³").withStyle(
                     ChatFormatting.GREEN)
-                list += Component.translatable("vs_clockwork.duct_stats.max_temperature").append(" $maxTemperature K").withStyle(
+                val maxTemperatureText = if (maxTemperature.isInfinite()) "∞" else "$maxTemperature K"
+                val maxPressureText = if (maxPressure.isInfinite()) "∞" else "${maxPressure/1000} kPa"
+                list += Component.translatable("vs_clockwork.duct_stats.max_temperature").append(" $maxTemperatureText").withStyle(
                     ChatFormatting.RED)
-                list += Component.translatable("vs_clockwork.duct_stats.max_pressure").append(" ${maxPressure/1000} kPa").withStyle(
+                list += Component.translatable("vs_clockwork.duct_stats.max_pressure").append(" $maxPressureText").withStyle(
                     ChatFormatting.BLUE)
 
                 val productionStats = block.getProductionStats()

@@ -19,6 +19,9 @@ import net.minecraft.world.phys.BlockHitResult
 import org.valkyrienskies.clockwork.ClockworkBlockEntities
 import org.valkyrienskies.clockwork.ClockworkGasses
 import org.valkyrienskies.clockwork.util.gui.IHaveDuctStats
+import org.valkyrienskies.kelvin.api.DuctNode
+import org.valkyrienskies.kelvin.api.DuctNodePos
+import org.valkyrienskies.kelvin.api.nodes.PipeDuctNode
 import org.valkyrienskies.kelvin.impl.registry.GasTypeRegistry
 import org.valkyrienskies.kelvin.util.INodeBlock
 import kotlin.collections.component1
@@ -61,6 +64,20 @@ class CreativeGeneratorBlock(properties: Properties) : Block(properties), INodeB
         super.onRemove(state, level, pos, newState, isMoving)
     }
 
+
+    override fun createNode(pos: DuctNodePos): DuctNode {
+        return PipeDuctNode(
+            pos = pos,
+            volume = getInternalVolume(),
+            maxPressure = getMaximumPressure(),
+            maxTemperature = getMaximumTemperature(),
+            heatCapacity = 449.0
+        )
+    }
+
+    override fun getMaximumPressure(): Double = Double.POSITIVE_INFINITY
+
+    override fun getMaximumTemperature(): Double = Double.POSITIVE_INFINITY
 
     override fun getBlockEntityClass(): Class<CreativeGeneratorBlockEntity> {
         return  CreativeGeneratorBlockEntity::class.java
