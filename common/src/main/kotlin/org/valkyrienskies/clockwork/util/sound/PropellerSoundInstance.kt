@@ -19,10 +19,10 @@ class PropellerSoundInstance(val propeller: PropellerBearingBlockEntity, randomS
     init {
         this.looping = true
         this.delay = 0
-        this.volume = 0.0F
-        this.x = propeller.blockPos.x.toDouble()
-        this.y = propeller.blockPos.y.toDouble()
-        this.z = propeller.blockPos.z.toDouble()
+        this.x = propeller.blockPos.x + 0.5
+        this.y = propeller.blockPos.y + 0.5
+        this.z = propeller.blockPos.z + 0.5
+        updateAudio()
     }
 
     fun stopNow() {
@@ -33,20 +33,8 @@ class PropellerSoundInstance(val propeller: PropellerBearingBlockEntity, randomS
         return true
     }
 
-    override fun tick() {
-        if (this.propeller.isRemoved) {
-            this.stop()
-            return
-        }
-
-        if (!this.propeller.running || this.propeller.starting) {
-            this.volume = 0.0F
-            this.pitch = 0.01F
-            this.stop()
-            return
-        }
+    private fun updateAudio() {
         val proportionedSpeed = propeller.currentOmega.absoluteValue.toFloat() / KineticBlockEntity.convertToAngular(256.0f)
-
         if (proportionedSpeed < 0.01f) {
             this.volume = 0.0F
             this.pitch = 0.01F
@@ -62,9 +50,19 @@ class PropellerSoundInstance(val propeller: PropellerBearingBlockEntity, randomS
             0.1f,
             1.2f
         )
+    }
 
-        this.x = propeller.blockPos.x.toDouble()
-        this.y = propeller.blockPos.y.toDouble()
-        this.z = propeller.blockPos.z.toDouble()
+    override fun tick() {
+        if (this.propeller.isRemoved || !this.propeller.running || this.propeller.stopping || !this.propeller.active || this.propeller.starting) {
+            this.volume = 0.0F
+            this.pitch = 0.01F
+            this.stop()
+            return
+        }
+        updateAudio()
+
+        this.x = propeller.blockPos.x + 0.5
+        this.y = propeller.blockPos.y + 0.5
+        this.z = propeller.blockPos.z + 0.5
     }
 }

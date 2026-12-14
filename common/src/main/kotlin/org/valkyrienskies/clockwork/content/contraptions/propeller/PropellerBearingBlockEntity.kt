@@ -243,7 +243,7 @@ open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, 
 
     override fun tickAudio() {
         if (level == null || !level!!.isClientSide) return
-        if (this.active && !this.stopping && this.getAngularSpeed() > 2.0) {
+        if (this.active && !this.stopping && !this.starting && this.getAngularSpeed().absoluteValue > 0.5) {
             val pitch = Mth.clamp((backFromAngular(this.currentOmega.absoluteValue).toFloat() / 256f) + .45f, .85f, 1f)
             if (!this.brass) {
                 val scape = ClockworkSoundScapes.AmbienceGroup.RICKETY
@@ -251,9 +251,10 @@ open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, 
             }
             val sound = if (this.brass) ClockworkSounds.PROPELLER.mainEvent else ClockworkSounds.JUNK_PROPELLER.mainEvent
             if (sound != null) {
-                if (this.soundInstance == null || this.soundInstance!!.isStopped) {
+                val soundManager = Minecraft.getInstance().soundManager
+                if (this.soundInstance == null || this.soundInstance!!.isStopped || !soundManager.isActive(this.soundInstance!!)) {
                     this.soundInstance = PropellerSoundInstance(this, level!!.random)
-                    Minecraft.getInstance().soundManager.play(this.soundInstance!!)
+                    soundManager.play(this.soundInstance!!)
                 }
             }
         }
@@ -282,7 +283,7 @@ open class PropellerBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, 
 
         if (starting) startingProgress++
 
-        if (startingProgress >= targetOmega) {
+        if (startingProgress >= targetOmega.absoluteValue) {
             starting = false
             startingProgress = 0.0
         }
