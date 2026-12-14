@@ -1,6 +1,6 @@
 [
   {
-    "block": "vs_clockwork:reaction_wheel",
+    "block": "vs_clockwork:reactionwheel",
     "mass": 1800,
     "friction": 0.75
   },
