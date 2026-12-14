@@ -486,6 +486,9 @@ class GimbalBearingBlockEntity(type: net.minecraft.world.level.block.entity.Bloc
     }
 
     override fun read(tag: CompoundTag, clientPacket: Boolean) {
+        if (!clientPacket && tag.isEmpty) {
+            (level as? ServerLevel)?.let(::removeJointAndDuplicates)
+        }
         super.read(tag, clientPacket)
         isRunning = tag.getBoolean(ClockworkConstants.Nbt.RUNNING)
         connectedShipId = if (tag.contains("connectedShip")) tag.getLong("connectedShip") else -1L

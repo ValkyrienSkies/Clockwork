@@ -106,6 +106,9 @@ class SpinoffBearingBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: 
     }
 
     override fun read(tag: CompoundTag, clientPacket: Boolean) {
+        if (!clientPacket && tag.isEmpty) {
+            (level as? ServerLevel)?.let(::disconnectBothAndRemoveJoint)
+        }
         super.read(tag, clientPacket)
         partnerPos = if (tag.contains("partnerX") && tag.contains("partnerY") && tag.contains("partnerZ")) {
             BlockPos(tag.getInt("partnerX"), tag.getInt("partnerY"), tag.getInt("partnerZ"))
