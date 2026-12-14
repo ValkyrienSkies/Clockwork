@@ -690,6 +690,8 @@ object ClockworkBlocks {
     val SMART_VALVE: BlockEntry<GasProcessorBlock<SmartValveBlockEntity>> = REGISTRATE.block("smart_valve") { p: BlockBehaviour.Properties ->
         GasProcessorBlock(p, SmartValveBlockEntity::class.java) { ClockworkBlockEntities.SMART_VALVE.get() }
     }.initialProperties { SharedProperties.netheriteMetal() }
+        .properties { it.noOcclusion() }
+        .addLayer { Supplier { RenderType.cutoutMipped() } }
         .transform(displaySource(ClockworkDisplaySources.KNODE))
         .tag(AllTags.AllBlockTags.SAFE_NBT.tag)
         .item().tab(ClockworkMod.GAS_CREATIVE_TABINFO).build().register()
@@ -708,6 +710,8 @@ object ClockworkBlocks {
     val GAS_COMBUSTOR: BlockEntry<GasCombustorBlock> = REGISTRATE.block("gas_combustor") { p: BlockBehaviour.Properties ->
         GasCombustorBlock(p)
     }.initialProperties { SharedProperties.netheriteMetal() }
+        .properties { it.noOcclusion() }
+        .addLayer { Supplier { RenderType.cutoutMipped() } }
         .transform(displaySource(ClockworkDisplaySources.KNODE))
         .tag(AllTags.AllBlockTags.SAFE_NBT.tag)
         .item().tab(ClockworkMod.GAS_CREATIVE_TABINFO).build().register()
