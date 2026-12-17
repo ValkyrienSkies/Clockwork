@@ -18,6 +18,8 @@ import net.minecraft.world.phys.Vec3
 import org.valkyrienskies.clockwork.content.ponders.GasBacktankPonder
 import org.valkyrienskies.clockwork.content.ponders.GasMachineryPonders
 import org.valkyrienskies.clockwork.content.ponders.GasProcessingPonders
+import org.valkyrienskies.clockwork.content.ponders.SensorPonders
+import org.valkyrienskies.clockwork.content.ponders.GasDevicePonders
 import org.valkyrienskies.clockwork.content.ponders.SiphonHarpoonPonder
 import org.valkyrienskies.clockwork.content.ponders.ThermalGasPonders
 import org.valkyrienskies.clockwork.content.ponders.KelvinPonders.duct
@@ -79,6 +81,26 @@ object ClockworkPonders {
                 "solid_delivery", ::solid_delivery
             )
 
+        HELPER.forComponents(ClockworkBlocks.DISTANCE_SENSOR)
+            .addStoryBoard("distance_sensor", SensorPonders::peepotron)
+        HELPER.forComponents(ClockworkBlocks.IMPACT_SENSOR)
+            .addStoryBoard("impact_sensor", SensorPonders::impactotron)
+        HELPER.forComponents(ClockworkBlocks.DIZZITRON)
+            .addStoryBoard("dizzitron", SensorPonders::dizzitron)
+        HELPER.forComponents(ClockworkBlocks.LODEFOCUS)
+            .addStoryBoard("lodefocus", SensorPonders::lodefocus)
+        HELPER.forComponents(ClockworkBlocks.GAS_COMBUSTOR)
+            .addStoryBoard("gas_combustor", GasDevicePonders::combustor)
+        HELPER.forComponents(ClockworkBlocks.GAS_THRUSTER)
+            .addStoryBoard("gas_thruster", GasDevicePonders::thruster)
+        HELPER.forComponents(ClockworkBlocks.AIR_INTAKE)
+            .addStoryBoard("air_intake", GasDevicePonders::intake)
+        HELPER.forComponents(ClockworkBlocks.REDSTONE_DUCT)
+            .addStoryBoard("redstone_duct", GasDevicePonders::redstoneDuct)
+        HELPER.forComponents(ClockworkBlocks.GAS_NOZZLE)
+            .addStoryBoard("gas_nozzle", GasDevicePonders::burner)
+        HELPER.forComponents(ClockworkBlocks.BLIMP_PORT)
+            .addStoryBoard("blimp_port", GasDevicePonders::blimpPort)
         HELPER.forComponents(ClockworkBlocks.DUCT)
             .addStoryBoard("duct", ::duct)
             .addStoryBoard("duct_filter", GasProcessingPonders::filterEdge)

@@ -62,10 +62,12 @@ class RedstoneDuctBlockEntity(type: BlockEntityType<*>?, pos: BlockPos, state: B
     /** Recomputes the emitted strength, updating the wired output and the wireless link network when it changed. */
     fun updatePower() {
         val level = level ?: return
-        val oldPower = blockState.getValue(RedstoneDuctBlock.POWER)
+        // Ponder doesn't refresh the block entity's cached state when the signal changes.
+        val state = if (isVirtual) level.getBlockState(blockPos) else blockState
+        val oldPower = state.getValue(RedstoneDuctBlock.POWER)
         val power = getPower()
         if (oldPower != power) {
-            level.setBlockAndUpdate(blockPos, blockState.setValue(RedstoneDuctBlock.POWER, power))
+            level.setBlockAndUpdate(blockPos, state.setValue(RedstoneDuctBlock.POWER, power))
         }
         syncWirelessPower()
     }
