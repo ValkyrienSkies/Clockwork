@@ -9,8 +9,12 @@
   "processingTime": 100,
   "results": [
     {
-      "count": 1,
-      "item": "vs_clockwork:wide_propeller_blade"
+      "item": "vs_clockwork:wide_propeller_blade",
+      "nbt": {"BladeLength": 0.5}
+    },
+    {
+      "item": "vs_clockwork:wide_propeller_blade",
+      "nbt": {"BladeLength": 0.5}
     }
   ]
 }

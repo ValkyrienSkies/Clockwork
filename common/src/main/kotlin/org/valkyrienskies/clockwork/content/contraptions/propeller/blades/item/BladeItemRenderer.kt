@@ -28,11 +28,8 @@ class BladeItemRenderer: CustomRenderedItemModelRenderer() {
         overlay: Int
     ) {
 
-        if (stack.tag == null) return
-        var bladeLength = stack.tag!!.getDouble("BladeLength").toFloat()
-        if (bladeLength == 0f) bladeLength = 1f
-
-        val wide = ClockworkItems.WIDE_PROPELLER_BLADE.asStack().`is`(stack.item)
+        val bladeLength = BladeItem.length(stack).toFloat()
+        val wide = ClockworkItems.WIDE_PROPELLER_BLADE.isIn(stack)
 
         val bladeBasePartial: PartialModel = if (wide) ClockworkPartials.WIDEBLADE_BASE else ClockworkPartials.BLADE_BASE
         val bladeExtensionPartial: PartialModel = if (wide) ClockworkPartials.WIDEBLADE_EXTENSION else ClockworkPartials.BLADE_EXTENSION

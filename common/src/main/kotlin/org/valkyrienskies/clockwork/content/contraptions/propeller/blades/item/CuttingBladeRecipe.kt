@@ -2,26 +2,24 @@ package org.valkyrienskies.clockwork.content.contraptions.propeller.blades.item
 
 import com.simibubi.create.content.kinetics.saw.CuttingRecipe
 import com.simibubi.create.content.processing.recipe.ProcessingRecipeBuilder
-import net.minecraft.util.Mth
 import net.minecraft.world.item.ItemStack
-import net.minecraft.world.item.crafting.RecipeType
-import org.valkyrienskies.clockwork.ClockworkConfig
+import net.minecraft.world.item.crafting.RecipeSerializer
 import org.valkyrienskies.clockwork.ClockworkRecipes
-import kotlin.math.max
 
 class CuttingBladeRecipe(params: ProcessingRecipeBuilder.ProcessingRecipeParams) : CuttingRecipe(params) {
-    override fun getType(): RecipeType<*> {
-        return ClockworkRecipes.ClockworkRecipeTypes.BLADE_CUTTING.getType()
-    }
+    // Keep Create's cutting type for the saw and JEI, but sync our serializer to clients.
+    override fun getSerializer(): RecipeSerializer<*> = ClockworkRecipes.ClockworkRecipeTypes.BLADE_CUTTING.getSerializer()
 
-    companion object {
-        fun cutBlade(blade: ItemStack): ItemStack {
-            val new = blade.copy()
+    fun cutBlade(input: ItemStack): List<ItemStack> {
+        val half = BladeItem.length(input) / 2
+        if (half < 0.25) return listOf(input.copyWithCount(1))
 
-            val length = new.orCreateTag.getDouble("BladeLength")
-            new.tag!!.putDouble("BladeLength", max(length/2, 0.25))
-
-            return new
-        }
+        // Only one half inherits enchantments and other custom data.
+        val original = input.copyWithCount(1)
+        val offcut = ItemStack(input.item)
+        offcut.damageValue = input.damageValue
+        original.orCreateTag.putDouble("BladeLength", half)
+        offcut.orCreateTag.putDouble("BladeLength", half)
+        return listOf(original, offcut)
     }
 }
