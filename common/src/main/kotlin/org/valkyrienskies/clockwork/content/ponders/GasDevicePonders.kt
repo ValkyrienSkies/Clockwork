@@ -48,6 +48,7 @@ object GasDevicePonders {
             scene.effects().indicateRedstone(lever)
             val sparks = scene.effects().simpleParticleEmitter(ParticleTypes.ELECTRIC_SPARK, Vec3.ZERO)
             scene.effects().emitParticles(util.vector().topOf(center), sparks, 1f, 8)
+            light(center)
             caption(lever, "Power the Combustor to start it. A stronger signal lets in more of the mixture")
             val smoke = scene.effects().simpleParticleEmitter(ParticleTypes.SMOKE, Vec3(-.1, .03, 0.0))
             scene.effects().emitParticles(util.vector().blockSurface(center.west(2), Direction.WEST), smoke, .4f, 135)

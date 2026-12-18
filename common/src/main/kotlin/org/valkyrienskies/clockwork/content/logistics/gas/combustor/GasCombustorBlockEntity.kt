@@ -11,6 +11,7 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.level.Level
+import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
@@ -82,6 +83,12 @@ class GasCombustorBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
             node.throttle = throttleValue
         }
         node.insulateInletEdges()
+        if (throttleValue != null && (world.gameTime + blockPos.asLong()) % 5L == 0L) {
+            val lit = blockState.getValue(BlockStateProperties.LIT)
+            val temperature = network.getTemperatureAt(node.pos)
+            val hot = temperature >= if (lit) AUTO_IGNITE_THRESHOLD_K - 25.0 else AUTO_IGNITE_THRESHOLD_K
+            if (hot != lit) world.setBlock(blockPos, blockState.setValue(BlockStateProperties.LIT, hot), Block.UPDATE_CLIENTS)
+        }
         if (facingChanged) {
             val exhaustPos = blockPos.relative(facing)
             val exhaustNodePos = DuctNodePos(

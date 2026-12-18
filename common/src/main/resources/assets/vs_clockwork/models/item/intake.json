@@ -1,7 +1,3 @@
 {
-  "parent": "vs_clockwork:block/intake/item",
-  "textures": {
-    "1": "vs_clockwork:block/intake",
-    "particle": "minecraft:block/iron_block"
-  }
+  "parent": "vs_clockwork:block/intake/item"
 }

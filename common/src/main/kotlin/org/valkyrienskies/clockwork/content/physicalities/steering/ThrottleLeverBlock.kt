@@ -41,7 +41,7 @@ class ThrottleLeverBlock(properties: Properties) : HorizontalDirectionalBlock(pr
     override fun rotate(state: BlockState, rotation: Rotation) = state.setValue(FACING, rotation.rotate(state.getValue(FACING)))
     override fun mirror(state: BlockState, mirror: Mirror) = rotate(state, mirror.getRotation(state.getValue(FACING)))
     override fun getShape(state: BlockState, level: BlockGetter, pos: BlockPos, context: CollisionContext) =
-        if (state.getValue(FACING).axis == Direction.Axis.Z) SHAPE_Z else SHAPE_X
+        SHAPE
 
     override fun isSignalSource(state: BlockState) = true
 
@@ -70,7 +70,6 @@ class ThrottleLeverBlock(properties: Properties) : HorizontalDirectionalBlock(pr
 
     companion object {
         val POWER = BlockStateProperties.POWER
-        private val SHAPE_Z = box(3.0, 0.0, 1.0, 13.0, 14.0, 15.0)
-        private val SHAPE_X = box(1.0, 0.0, 3.0, 15.0, 14.0, 13.0)
+        private val SHAPE = box(3.0, 0.0, 3.0, 13.0, 9.5, 13.0)
     }
 }

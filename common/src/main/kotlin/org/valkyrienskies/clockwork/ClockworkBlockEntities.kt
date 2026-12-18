@@ -30,6 +30,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import org.valkyrienskies.clockwork.client.render.WingBlockEntityRenderer
 import org.valkyrienskies.clockwork.content.contraptions.flap.FlapBearingBlockEntity
 import org.valkyrienskies.clockwork.content.contraptions.flap.FlapBearingRenderer
@@ -571,7 +572,14 @@ object ClockworkBlockEntities {
         } as ClockworkBlockEntityBuilder)
         .clockworkVisual {
             ClockworkSimpleBlockEntityVisualFactory { ctx, blockEntity, partialTick ->
-                SingleAxisRotatingVisual(ctx, blockEntity, partialTick, Direction.SOUTH, Models.partial(AllPartialModels.MECHANICAL_PUMP_COG))
+                if (blockEntity is OzoniteGeneratorBlockEntity) {
+                    // Create aligns the model to the positive axis, regardless of which way the pump faces.
+                    val facing = blockEntity.blockState.getValue(BlockStateProperties.FACING)
+                    val from = if (facing.axisDirection == Direction.AxisDirection.POSITIVE) Direction.UP else Direction.DOWN
+                    SingleAxisRotatingVisual(ctx, blockEntity, partialTick, from, Models.partial(ClockworkPartials.OZONITE_GENERATOR_FAN))
+                } else {
+                    SingleAxisRotatingVisual(ctx, blockEntity, partialTick, Direction.SOUTH, Models.partial(AllPartialModels.MECHANICAL_PUMP_COG))
+                }
             }
         }
         .validBlocks(ClockworkBlocks.PUMP_DUCT, ClockworkBlocks.SMART_GAS_PUMP, ClockworkBlocks.OZONITE_GENERATOR)

@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.Rotation
 import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.StateDefinition
+import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.phys.BlockHitResult
 import org.valkyrienskies.clockwork.ClockworkBlockEntities
 import org.valkyrienskies.clockwork.ClockworkConfig
@@ -35,11 +36,11 @@ class GasCombustorBlock(properties: Properties) :
     HorizontalDirectionalBlock(properties), IBE<GasCombustorBlockEntity>, IDuct, IHaveDuctStats {
 
     init {
-        registerDefaultState(defaultBlockState().setValue(FACING, Direction.NORTH))
+        registerDefaultState(defaultBlockState().setValue(FACING, Direction.NORTH).setValue(BlockStateProperties.LIT, false))
     }
 
     override fun createBlockStateDefinition(builder: StateDefinition.Builder<Block, BlockState>) {
-        builder.add(FACING)
+        builder.add(FACING, BlockStateProperties.LIT)
     }
 
     override fun getStateForPlacement(context: BlockPlaceContext): BlockState {
@@ -89,6 +90,7 @@ class GasCombustorBlock(properties: Properties) :
 
     override fun onPlace(state: BlockState, level: Level, pos: BlockPos, oldState: BlockState, isMoving: Boolean) {
         super.onPlace(state, level, pos, oldState, isMoving)
+        if (oldState.block == this && oldState.getValue(FACING) == state.getValue(FACING)) return
         nodePlace(state, level, pos, oldState, isMoving)
         if (!level.isClientSide) {
             val nodePos = pos.toDuctNodePos(level.dimension().location())
@@ -136,7 +138,7 @@ class GasCombustorBlock(properties: Properties) :
         if (level is ServerLevel && state.block != newState.block) {
             DrivingControlLinks.get(level).endpointRemoved(pos)
         }
-        nodeRemove(state, level, pos, newState, isMoving)
+        if (state.block != newState.block) nodeRemove(state, level, pos, newState, isMoving)
         IBE.onRemove(state, level, pos, newState)
         super.onRemove(state, level, pos, newState, isMoving)
     }

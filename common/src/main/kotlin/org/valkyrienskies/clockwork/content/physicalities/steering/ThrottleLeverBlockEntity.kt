@@ -23,8 +23,8 @@ class ThrottleLeverBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: B
     SmartBlockEntity(type, pos, state), IThinkable, IHaveGoggleInformation {
     private lateinit var setting: ScrollValueBehaviour
     val throttle get() = setting.value / 100.0
-    private var previousAngle = -45f
-    private var displayedAngle = -45f
+    private var previousAngle = -MAX_ANGLE
+    private var displayedAngle = -MAX_ANGLE
 
     override fun addBehaviours(behaviours: MutableList<BlockEntityBehaviour>) {
         setting = object : ScrollValueBehaviour(Component.translatable("block.vs_clockwork.throttle_lever.setting"), this, SettingSlot()) {
@@ -45,7 +45,7 @@ class ThrottleLeverBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: B
         val world = level ?: return
         if (world.isClientSide) {
             previousAngle = displayedAngle
-            displayedAngle = Mth.lerp(.5f, displayedAngle, -45f + setting.value * .9f)
+            displayedAngle = Mth.lerp(.5f, displayedAngle, (setting.value - 50) * MAX_ANGLE / 50f)
             return
         }
         if (world !is ServerLevel || VdexConstruction.locked(world, blockPos)) return
@@ -81,8 +81,13 @@ class ThrottleLeverBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: B
         return true
     }
 
+    private companion object {
+        // The handle swings around a point four pixels below the base. Any farther and the rods leave the track.
+        const val MAX_ANGLE = 26f
+    }
+
     private class SettingSlot : ValueBoxTransform.Sided() {
         override fun isSideActive(state: BlockState, side: Direction) = side == Direction.UP
-        override fun getSouthLocation() = Vec3(.5, .5, .875)
+        override fun getSouthLocation() = Vec3(.5, .5, 9.5 / 16)
     }
 }

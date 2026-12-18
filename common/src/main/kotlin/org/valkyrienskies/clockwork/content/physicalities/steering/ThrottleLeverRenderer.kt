@@ -17,10 +17,10 @@ class ThrottleLeverRenderer(context: BlockEntityRendererProvider.Context) : Smar
     ) {
         val facing = be.blockState.getValue(HORIZONTAL_FACING)
         pose.pushPose()
-        pose.translate(.5, .25, .5)
+        pose.translate(.5, -.25, .5)
         pose.mulPose(Axis.YP.rotationDegrees(180f - facing.toYRot()))
         pose.mulPose(Axis.XP.rotationDegrees(be.renderedAngle(partialTicks)))
-        pose.translate(-.5, -.25, -.5)
+        pose.translate(-.5, .25, -.5)
         CachedBuffers.partial(ClockworkPartials.THROTTLE_LEVER_HANDLE, be.blockState)
             .light<SuperByteBuffer>(light).overlay<SuperByteBuffer>(overlay)
             .renderInto(pose, buffers.getBuffer(RenderType.cutoutMipped()))

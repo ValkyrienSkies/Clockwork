@@ -1,0 +1,30 @@
+{
+  "render_type": "minecraft:cutout",
+  "textures": {
+    "8": "vs_clockwork:block/turbo_encabulator",
+    "particle": "#8",
+    "2": "create:block/fan_blades"
+  },
+  "elements": [
+    {
+      "name": "axis",
+      "from": [6, 0, 6],
+      "to": [10, 2, 10],
+      "faces": {
+        "north": { "uv": [3.5, 9.75, 4.5, 10.25], "texture": "#8" },
+        "east": { "uv": [3.5, 9.75, 4.5, 10.25], "texture": "#8" },
+        "south": { "uv": [3.5, 9.75, 4.5, 10.25], "texture": "#8" },
+        "west": { "uv": [3.5, 9.75, 4.5, 10.25], "texture": "#8" },
+        "down": { "uv": [9.5, 8.75, 10.5, 9.75], "texture": "#8" }
+      }
+    },
+    {
+      "from": [1, 0.75, 1],
+      "to": [15, 0.75, 15],
+      "faces": {
+        "up": { "uv": [1, 1, 15, 15], "texture": "#2" },
+        "down": { "uv": [1, 1, 15, 15], "texture": "#2" }
+      }
+    }
+  ]
+}

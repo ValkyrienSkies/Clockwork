@@ -64,8 +64,8 @@ class HandbrakeBlock(properties: Properties) : HorizontalDirectionalBlock(proper
     companion object {
         val LATCHED = BlockStateProperties.LOCKED
         val PULLED = BlockStateProperties.POWERED
-        private val SHAPE_Z = box(4.0, 0.0, 2.0, 12.0, 12.0, 14.0)
-        private val SHAPE_X = box(2.0, 0.0, 4.0, 14.0, 12.0, 12.0)
+        private val SHAPE_Z = box(6.0, 0.0, 3.0, 10.0, 12.25, 13.0)
+        private val SHAPE_X = box(3.0, 0.0, 6.0, 13.0, 12.25, 10.0)
     }
 }
 

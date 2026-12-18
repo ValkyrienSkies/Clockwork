@@ -1,0 +1,6 @@
+{
+  "parent": "vs_clockwork:block/gas_combustor",
+  "textures": {
+    "1": "vs_clockwork:block/combustion_chamber_on"
+  }
+}

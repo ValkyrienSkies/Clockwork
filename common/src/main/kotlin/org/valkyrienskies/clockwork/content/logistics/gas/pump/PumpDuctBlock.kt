@@ -68,6 +68,7 @@ class PumpDuctBlock(properties: Properties, val mode: Mode = Mode.PUMP) :
     }
 
     override fun getShape(state: BlockState, level: BlockGetter, pos: BlockPos, context: CollisionContext): VoxelShape {
+        if (mode == Mode.OZONITE) return super.getShape(state, level, pos, context)
         return AllShapes.SIX_VOXEL_POLE.get(state.getValue(BlockStateProperties.FACING).axis)
     }
 
