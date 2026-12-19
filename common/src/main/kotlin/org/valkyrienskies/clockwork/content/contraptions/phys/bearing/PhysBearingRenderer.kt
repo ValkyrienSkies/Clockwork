@@ -33,9 +33,8 @@ class PhysBearingRenderer(context: BlockEntityRendererProvider.Context) : Kineti
     var orb_offset = 0f
 
     override fun renderSafe(blockEntity: PhysBearingBlockEntity?, partialTicks: Float, matrices: PoseStack, buffer: MultiBufferSource, light: Int, overlay: Int) {
-        super.renderSafe(blockEntity, partialTicks, matrices, buffer, light, overlay)
-
-        if (blockEntity !is PhysBearingBlockEntity) return
+        // super.renderSafe would rotate a second copy of the housing. We draw the shaft below.
+        if (blockEntity == null) return
 
         val blockState = blockEntity.blockState
         val facing = blockState.getValue(BlockStateProperties.FACING)
